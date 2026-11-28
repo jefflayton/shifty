@@ -19,6 +19,10 @@ final class AlarmScheduler {
     self.preferences = preferences
     self.controller = controller
     controller.removeStaleBackstops()
+    // Asleep through the end of a shift, plan again on wake before the
+    // timers re-arm, so an alarm from a shift that's since gone stale
+    // doesn't ring.
+    controller.willRearm = { [weak self] in self?.sync() }
     observe()
   }
 
@@ -48,15 +52,11 @@ final class AlarmScheduler {
     let lunch = model.lunch(preferences.lunch, now: now)
     let breaks = model.anchoredBreaks()
 
-    for rule in model.alarms where rule.isEnabled {
+    // Off the clock nothing rings. A lunch alarm with no lunch to come
+    // (none needed, had it, or on a break), or a break alarm with no break
+    // ahead, is dropped too, so one ringing stops when you go.
+    for (rule, fireDate) in model.dueAlarms(lunch: lunch, breaks: breaks, now: now) {
       let id = rule.id.uuidString
-      // A lunch alarm with no lunch to come (none needed, had it, or on a
-      // break), or a break alarm with no break ahead, is dropped, so one
-      // ringing stops when you go.
-      guard
-        let fireDate = rule.fireDate(
-          clockIn: model.clockInTime, clockOut: clockOut, lunch: lunch, breaks: breaks, now: now)
-      else { continue }
       live.insert(id)
       if rule.isBreak, let brk = Self.breakFor(rule, breaks: breaks, now: now) {
         apply(
@@ -75,7 +75,7 @@ final class AlarmScheduler {
       }
     }
 
-    // Deleted or disabled rules
+    // Deleted or disabled rules, and every alarm once you clock out
     controller.cancelAll(except: live)
 
     scheduleNextBoundary(breaks: breaks, now: now)
@@ -92,7 +92,7 @@ final class AlarmScheduler {
   private func scheduleNextBoundary(breaks: [(start: Date, end: Date)], now: Date) {
     nextBoundary?.invalidate()
     nextBoundary = nil
-    guard model.alarms.contains(where: { $0.isEnabled && $0.isBreak }),
+    guard model.isClockedIn, model.alarms.contains(where: { $0.isEnabled && $0.isBreak }),
       let next = breaks.flatMap({ [$0.start, $0.end] }).filter({ $0 > now }).min()
     else { return }
     let timer = Timer(fire: next.addingTimeInterval(1), interval: 0, repeats: false) {

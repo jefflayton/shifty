@@ -175,6 +175,9 @@ Add alarms from the **+** next to *Alarms*:
   on time and know when you're due back.
 - **When lunch opens**, or **N min before lunch closes**: see [Lunch window](#lunch-window).
 
+Alarms only ring while you're clocked in. On a day you don't clock in, like a holiday, none ring,
+even with the Mac kept awake, and clocking out stops any still to come.
+
 During a break, alarms that follow clock out wait for it to end, since clock out isn't known
 until then. Set-time alarms still ring, so one can remind you when to come back.
 

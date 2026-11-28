@@ -34,6 +34,9 @@ final class AlarmController: ObservableObject {
   var isClockedIn: () -> Bool = { false }
   /// How long Snooze puts an alarm off, from Settings.
   var snoozeLength: () -> TimeInterval = { Preferences.defaultSnooze }
+  /// Runs on wake, before the timers re-arm, to bring pending alarms up to
+  /// date.
+  var willRearm: () -> Void = {}
 
   private var player: AVAudioPlayer?
   private var attentionRequestId = 0
@@ -50,7 +53,10 @@ final class AlarmController: ObservableObject {
     NSWorkspace.shared.notificationCenter.addObserver(
       forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
     ) { _ in
-      Task { @MainActor in AlarmController.shared.rearmTimers() }
+      Task { @MainActor in
+        AlarmController.shared.willRearm()
+        AlarmController.shared.rearmTimers()
+      }
     }
   }
 
@@ -138,6 +144,12 @@ final class AlarmController: ObservableObject {
   private func fire(id: String) {
     guard let p = pending.removeValue(forKey: id) else { return }
     cancelBackstop(id: id)
+    // Alarms only ring on the clock. Clocking out cancels them, so this
+    // only catches one that was left behind.
+    guard isClockedIn() else {
+      updateAppNap()
+      return
+    }
     ringing.append(p.alarm)
     startSoundIfNeeded()
     bounceDockIfNeeded()

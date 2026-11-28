@@ -82,6 +82,24 @@ import Observation
     return rule.plan(clockIn: clockInTime, worked: shiftLength * 3600, breaks: spans, now: now)
   }
 
+  /// The enabled alarms that ring on this shift, with when. None off the
+  /// clock: until you clock in the popover is a calculator, so a day off
+  /// (or a day you haven't clocked in yet) rings nothing, even with the Mac
+  /// kept awake, and clocking out stops what's left.
+  func dueAlarms(
+    lunch: LunchPlan?, breaks: [(start: Date, end: Date)], now: Date,
+    calendar: Calendar = .current
+  ) -> [(rule: AlarmRule, fireDate: Date)] {
+    guard isClockedIn else { return [] }
+    let out = clockOut(now: now)
+    return alarms.filter(\.isEnabled).compactMap { rule in
+      rule.fireDate(
+        clockIn: clockInTime, clockOut: out, lunch: lunch, breaks: breaks, now: now,
+        calendar: calendar
+      ).map { (rule: rule, fireDate: $0) }
+    }
+  }
+
   /// Whether the break you're on now is lunch under `rule`: the first break
   /// long enough to be, or the one you're on if none before it was. False
   /// off a break, or when the shift doesn't need lunch.
