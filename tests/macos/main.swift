@@ -2214,5 +2214,43 @@ do {
   expectEqual(try! store.breaks(of: shift!).count, 2, "saving changes nothing")
 }
 
+// MARK: Alarms only on the clock
+
+do {
+  // A day off with the Mac kept awake: the draft has the usual times, but
+  // nothing rings until you clock in, and nothing once you clock out.
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let m = ShiftModel()
+  m.store = try! ShiftStore(path: path)
+  m.clockInTime = at(8, day: -1)
+  m.alarms = [
+    AlarmRule(trigger: .beforeClockOut(minutes: 0)),
+    AlarmRule(trigger: .atTime(at(15))),
+    AlarmRule(trigger: .beforeBreak(minutes: 5)),
+    AlarmRule(trigger: .beforeClockOut(minutes: 10), isEnabled: false),
+  ]
+  m.rollOverIfStale(now: at(7), calendar: cal)
+  expectEqual(m.clockInTime, at(8), "yesterday's draft rolls over to today")
+  m.breaks = [brk(at(12), at(12, 30))]
+  check(
+    m.dueAlarms(lunch: nil, breaks: m.anchoredBreaks(), now: at(7), calendar: cal).isEmpty,
+    "nothing rings off the clock")
+  check(
+    m.dueAlarms(lunch: nil, breaks: m.anchoredBreaks(), now: at(16), calendar: cal).isEmpty,
+    "not even near the usual clock out")
+
+  m.clockInNow(now: at(9), calendar: cal)
+  let due = m.dueAlarms(lunch: nil, breaks: m.anchoredBreaks(), now: at(9, 1), calendar: cal)
+  expectEqual(due.map { $0.rule.id }, m.alarms.prefix(3).map(\.id), "enabled alarms ring once clocked in")
+  expectEqual(due.first?.fireDate, m.clockOut(now: at(9, 1)), "at clock out")
+  expectEqual(due.dropFirst().first?.fireDate, at(15), "at a set time")
+
+  m.clockOutNow(now: at(10))
+  check(
+    m.dueAlarms(lunch: nil, breaks: m.anchoredBreaks(), now: at(10, 1), calendar: cal).isEmpty,
+    "clocking out stops them")
+}
+
 print("\(count - failures)/\(count) checks passed")
 exit(failures == 0 ? 0 : 1)
