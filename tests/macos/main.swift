@@ -1512,8 +1512,60 @@ do {
 
 do {
   expectEqual(Meetings.name(fromTitle: "Shifty sync | Microsoft Teams"), "Shifty sync")
-  expectEqual(Meetings.name(fromTitle: "Chat | Situ | Microsoft Teams"), "Chat | Situ")
+  expectEqual(Meetings.name(fromTitle: "Chat | Situ | Microsoft Teams"), "Situ", "not Teams' section")
   check(Meetings.name(fromTitle: " | Microsoft Teams") == nil, "only Teams' own name")
+  check(Meetings.name(fromTitle: "Microsoft Teams") == nil, "new Teams' plain title")
+  expectEqual(
+    Meetings.name(fromTitle: "Chat | Bo Lee | Ace Relocation | jeff@ace.com | Microsoft Teams"),
+    "Bo Lee", "without your address and organization")
+  check(
+    Meetings.name(fromTitle: "Calendar | Calendar | Ace | jeff@ace.com | Microsoft Teams") == nil,
+    "the calendar names nothing")
+  expectEqual(Meetings.name(fromTitle: "Shifty sync | jeff@ace.com"), "Shifty sync")
+  expectEqual(Meetings.name(fromTitle: "Meeting compact view | Shifty sync | Microsoft Teams"), "Shifty sync")
+  check(Meetings.name(fromTitle: "12:04") == nil, "a call's clock")
+  check(Meetings.name(fromTitle: "1:02:33") == nil, "a long call's clock")
+  expectEqual(Meetings.name(fromTitle: "9:30 sync"), "9:30 sync", "a name with a time in it")
+  expectEqual(Meetings.callee("Call with Bo Lee"), "Bo Lee")
+  check(Meetings.callee("Shifty sync") == nil, "not a call")
+  check(Meetings.callee("Call with ") == nil, "with no one")
+
+  // What a call is logged as.
+  expectEqual(
+    Meetings.label(scheduled: "Sprint planning", texts: ["Chat | Bo Lee | Microsoft Teams"], calendarChecked: true),
+    "Sprint planning", "the Calendar event names it")
+  expectEqual(
+    Meetings.label(scheduled: nil, texts: ["Microsoft Teams", "Shifty sync | Microsoft Teams"], calendarChecked: false),
+    "Shifty sync", "the first Teams text that names something")
+  expectEqual(
+    Meetings.label(scheduled: nil, texts: ["Bo Lee, Ann Ruiz | Microsoft Teams"], calendarChecked: true),
+    "Call with Bo Lee, Ann Ruiz", "no event: a call")
+  expectEqual(
+    Meetings.label(scheduled: nil, texts: ["Bo Lee | Microsoft Teams"], calendarChecked: false),
+    "Bo Lee", "no Calendar: can't tell a call")
+  expectEqual(
+    Meetings.label(scheduled: nil, texts: ["Situ", "Call with Bo Lee | Microsoft Teams"], calendarChecked: false),
+    "Call with Bo Lee", "Teams says it's a call")
+  expectEqual(
+    Meetings.label(scheduled: " ", texts: ["Microsoft Teams"], calendarChecked: true), nil,
+    "nothing names it")
+
+  // The Calendar event a call is for.
+  typealias Event = Meetings.Event
+  let standup = Event(title: "Standup", start: at(9), end: at(9, 15), teams: true)
+  let focus = Event(title: "Focus", start: at(9), end: at(11))
+  let lunch = Event(title: "Lunch", start: at(12), end: at(13), teams: true)
+  let holiday = Event(title: "Holiday", start: at(0), end: at(23, 59), allDay: true)
+  let skipped = Event(title: "Skipped", start: at(9), end: at(10), declined: true, teams: true)
+  let all = [focus, standup, lunch, holiday, skipped]
+  expectEqual(Meetings.scheduled(all, at: at(9, 1))?.title, "Standup", "the Teams one going on")
+  expectEqual(Meetings.scheduled(all, at: at(9, 20))?.title, "Focus", "after it ended")
+  expectEqual(Meetings.scheduled(all, at: at(11, 50))?.title, "Lunch", "joined early")
+  check(Meetings.scheduled(all, at: at(11, 30)) == nil, "too early, and not all day")
+  check(Meetings.scheduled([skipped], at: at(9, 5)) == nil, "not one you declined")
+  expectEqual(
+    Meetings.scheduled([Event(title: "A", start: at(9), end: at(10)), Event(title: "B", start: at(9, 30), end: at(10))], at: at(9, 28))?.title,
+    "B", "the one starting nearest the call")
   check(Meetings.isTeams("com.microsoft.teams2"), "new Teams")
   check(Meetings.isTeams("com.microsoft.teams"), "classic Teams")
   check(Meetings.isTeams("com.microsoft.teams2.helper"), "one of its helpers")
@@ -1642,6 +1694,9 @@ do {
   expectEqual(tracking.running?.note, "Shifty sync", "named")
   expectEqual(tracking.runningTarget, toShifty, "moved to the project it names")
   expectEqual(tracking.running?.start, at(12, 30), "whole")
+  auto.observeMeeting(Seen(title: "Shifty sync weekly", target: toShifty), now: at(12, 34))
+  tracking.reload(now: at(12, 34))
+  expectEqual(tracking.running?.note, "Shifty sync weekly", "renamed as Teams renames it")
   auto.observeMeeting(nil, now: at(12, 50))
   tracking.reload(now: at(12, 50))
   expectEqual(tracking.runningTarget, toSitu, "back to what ran before the call")

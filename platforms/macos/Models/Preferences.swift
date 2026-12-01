@@ -208,6 +208,13 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     didSet { defaults.set(meetingAutoLog, forKey: Self.meetingAutoLogKey) }
   }
 
+  /// Whether a call is named for the Calendar event going on when it
+  /// began, which also tells a call (no event) from a meeting. Off by
+  /// default, since it needs Calendar access. Kept on this Mac.
+  var meetingCalendar: Bool {
+    didSet { defaults.set(meetingCalendar, forKey: Self.meetingCalendarKey) }
+  }
+
   /// Whether Shifty runs Rex's `rex do` script (`RexFollow`) so auto
   /// switch follows the Rex tab and session you're on, remote ones too.
   /// Kept on this Mac.
@@ -259,6 +266,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   static let autoSwitchCountdownKey = "autoSwitch.countdown"
   static let meetingSwitchKey = "autoSwitch.meetings"
   static let meetingAutoLogKey = "autoSwitch.meetings.auto"
+  static let meetingCalendarKey = "autoSwitch.meetings.calendar"
   static let followRexKey = "autoSwitch.rex"
   static let rexHostsKey = "autoSwitch.rexHosts"
   static let personalTrackingKey = "personal.tracking"
@@ -298,6 +306,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
       defaults.object(forKey: Self.autoSwitchCountdownKey) as? TimeInterval ?? 10
     meetingSwitch = defaults.object(forKey: Self.meetingSwitchKey) as? Bool ?? true
     meetingAutoLog = defaults.bool(forKey: Self.meetingAutoLogKey)
+    meetingCalendar = defaults.bool(forKey: Self.meetingCalendarKey)
     followRex = defaults.bool(forKey: Self.followRexKey)
     rexHosts = defaults.string(forKey: Self.rexHostsKey) ?? ""
     personalTracking = defaults.object(forKey: Self.personalTrackingKey) as? Bool ?? true

@@ -314,7 +314,7 @@ running timer on one of them stays put; else the one linked first.
 A meeting is time worked on a project, kept as an entry of its own with the meeting's title as its
 note, not a break: it counts toward the shift and the project like other time. When a Microsoft
 Teams call starts, the banner asks whether to **Log Meeting**, from when the call began: on the
-project whose keyword is in one of Teams' window titles, else on the running timer's. It doesn't
+project whose keyword is in the call's name, else on the running timer's. It doesn't
 count down, since a meeting can name a project without being for it, and it works with Teams
 behind other windows. **Not Now** or **Keep …** hold for the rest of the call; turn on **Log them
 without asking** to log every call at once, with **Undo**. When the call ends, so does the meeting,
@@ -322,11 +322,22 @@ and what ran before picks up again (or the timer stops, if none ran), with **Und
 meeting going. While a call is on, where you work switches nothing. Both switches are on the
 Meetings page and in Settings → Auto-Switch.
 
+A meeting is named for the Calendar event going on when the call began (or starting within 15
+minutes, for joining early), preferring one with a Teams link and skipping all-day and declined
+events, once you turn on **Name meetings from Calendar** (Meetings page or Settings → Auto-Switch).
+That asks for Calendar access, only reads, and sees the calendars macOS Calendar has, so add a work
+account in System Settings → Internet Accounts. Without an event, it's named for what Teams shows:
+its windows' titles and, since new Teams often titles them just "Microsoft Teams", the titles and
+headings of the pages inside them, without Teams' own parts (its sections, your address and
+organization, the call's clock). A call with no Calendar event, or one Teams calls a call, is
+logged as **Call with** whoever Teams names, like "Call with Bo Lee". Nothing named is "Teams
+meeting", renamed once something names it.
+
 A call is on while Teams has the microphone, which Core Audio tells without any permission, and
-for a minute after, in case muting lets go of it. Reading Teams' window titles needs the
-Accessibility permission. Shifty logs the titles it sees during a call (`meeting: Teams windows:`),
-and the Meetings page shows the last call's, to check what Teams puts in them: a keyword has to be
-in one of them.
+for a minute after, in case muting lets go of it. Reading Teams needs the Accessibility
+permission. Shifty logs what it sees during a call (`meeting: calendar: … Teams windows: …
+inside: …`), and the Meetings page shows the last call's, to check what Teams puts in them: a
+keyword has to be in one of them.
 
 ## CLI
 

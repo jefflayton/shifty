@@ -18,6 +18,8 @@
 	<true/>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Shifty names a Teams call for the Calendar event going on when it began. It only reads your events.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>SUFeedURL</key>

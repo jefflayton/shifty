@@ -208,6 +208,7 @@ import Observation
     defer { tick(now: now) }
     let on = preferences.autoSwitch && preferences.meetingSwitch
     guard on, let seen else { return endMeeting(at: min(ended ?? now, now), now: now) }
+    let named = meeting?.title
     if meeting == nil {
       meeting = Meeting(title: seen.title, target: seen.target, since: now)
       offeredForMeeting = []
@@ -219,9 +220,10 @@ import Observation
       meeting?.title = seen.title
       meeting?.target = seen.target
     }
-    // Logged before Teams said what it's called: name it now.
+    // Logged before Teams said what it's called, or as it called it
+    // before (not as you renamed it): name it now.
     if let title = seen.title, beforeMeeting != nil, tracking.running?.isMeeting == true,
-      tracking.running?.note == Self.untitled
+      let note = tracking.running?.note, note == Self.untitled || note == named
     {
       tracking.retitleMeeting(title, now: now)
     }

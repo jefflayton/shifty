@@ -131,10 +131,11 @@ private struct TeamsCalls: View {
           .disabled(!preferences.autoSwitch)
         Toggle("Log them without asking", isOn: $preferences.meetingAutoLog)
           .disabled(!preferences.autoSwitch || !preferences.meetingSwitch)
+        MeetingCalendarToggle(preferences: preferences)
       }
       Text(
         preferences.autoSwitch
-          ? "A call goes on the project a keyword in its title names, else on the running timer's. When it ends, what ran before picks up again. Spaces and dashes don't matter: “stand up” matches Standup and Stand-up."
+          ? "A call goes on the project whose keyword is in its name, else on the running timer's. When it ends, what ran before picks up again. Spaces and dashes don't matter: “stand up” matches Standup and Stand-up. It's named for the Calendar event going on when it began, if you let it, else for what Teams shows. A call with no event is “Call with” whoever Teams names."
           : "Turn on auto-switch in Settings to log Teams calls."
       )
       .font(.callout)
@@ -143,14 +144,14 @@ private struct TeamsCalls: View {
       .padding(.horizontal, 6)
 
       if let titles = autoSwitch?.callTitles, !titles.isEmpty {
-        Text("Last Call's Windows").font(.headline).padding(.horizontal, 6).padding(.top, 10)
+        Text("What the Last Call Showed").font(.headline).padding(.horizontal, 6).padding(.top, 10)
         GroupedRows {
           ForEach(titles, id: \.self) { title in
             CallTitleRow(model: model, title: title)
           }
         }
         Text(
-          "What Teams called its windows during your last call. A keyword has to be in one of these; if the meeting's name isn't, Teams didn't show it."
+          "The Calendar event, Teams' window titles, and the titles and headings inside them during your last call. A keyword has to be in one of these; if the meeting's name isn't, neither Calendar nor Teams showed it."
         )
         .font(.callout)
         .foregroundStyle(.secondary)
