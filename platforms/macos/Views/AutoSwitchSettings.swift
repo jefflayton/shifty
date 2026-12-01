@@ -27,9 +27,10 @@ struct AutoSwitchSettings: View {
         .disabled(!preferences.autoSwitch)
       Toggle("Log them without asking", isOn: $preferences.meetingAutoLog)
         .disabled(!preferences.autoSwitch || !preferences.meetingSwitch)
+      MeetingCalendarToggle(preferences: preferences)
     } footer: {
       Text(
-        "While a timer runs, staying in a repo, folder, or app linked to another project brings up an offer to switch at the top of the screen. When it counts down, the timer switches, from when you got there. Clocked in with no timer, it offers to start one. Link repos, folders, and apps to projects in the Projects window. Places nothing links to change nothing.\n\nWhen a Teams call starts, it offers to log it as a meeting, from when the call began: on the project a keyword in its title names, else on the running timer's. It waits for you instead of counting down, unless it logs them without asking. When the call ends, so does the meeting, and what ran before picks up again. Meetings are on the Meetings page."
+        "While a timer runs, staying in a repo, folder, or app linked to another project brings up an offer to switch at the top of the screen. When it counts down, the timer switches, from when you got there. Clocked in with no timer, it offers to start one. Link repos, folders, and apps to projects in the Projects window. Places nothing links to change nothing.\n\nWhen a Teams call starts, it offers to log it as a meeting, from when the call began: on the project a keyword in its title names, else on the running timer's. It waits for you instead of counting down, unless it logs them without asking. When the call ends, so does the meeting, and what ran before picks up again. It's named for the Calendar event going on when it began, if you let it, else for what Teams shows; a call with no event is \u{201C}Call with\u{201D} whoever Teams names. Meetings are on the Meetings page."
       )
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -217,5 +218,28 @@ struct CommandLineToolRow: View {
   private func run(_ action: () -> Bool) {
     _ = action()
     status = CommandLineTool.status
+  }
+}
+
+/// Names Teams calls for the Calendar event going on when they began,
+/// asking for Calendar access when turned on.
+struct MeetingCalendarToggle: View {
+  @Bindable var preferences: Preferences
+  @State private var canRead = CalendarLookup.canRead
+
+  var body: some View {
+    Toggle("Name meetings from Calendar", isOn: $preferences.meetingCalendar)
+      .disabled(!preferences.autoSwitch || !preferences.meetingSwitch)
+      .onChange(of: preferences.meetingCalendar) { _, on in
+        guard on else { return }
+        CalendarLookup.shared.askToRead { canRead = $0 }
+      }
+      .onAppear { canRead = CalendarLookup.canRead }
+    if preferences.meetingCalendar && !canRead {
+      Text("Shifty can't read your calendars. Allow it in System Settings > Privacy & Security > Calendars.")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
   }
 }
