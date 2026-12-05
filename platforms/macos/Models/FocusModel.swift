@@ -191,7 +191,9 @@ import Observation
     {
       return Prompt(kind: .afterMeeting, focus: focus, since: ended)
     }
-    if nudge, let away = row.stats.awayStart, away != keptSince, !onFocus,
+    // Only a timer running on another project is drifting; a stopped timer isn't.
+    if nudge, let running, !running.isMeeting, !onFocus,
+      let away = row.stats.awayStart, away != keptSince,
       now.timeIntervalSince(away) >= cutoff
     {
       return Prompt(kind: .drifted, focus: focus, since: away)
