@@ -70,6 +70,21 @@ pub const usage =
     \\                             Track a meeting until the next start
     \\                             or stop
     \\  meetings [<day>] [--last]  The week's meetings, by day
+    \\  focus                      What you're focusing on, and today's
+    \\                             focus so far
+    \\  focus <note> [-p <project>[/<workspace>]]
+    \\                             Set a focus: what you mean to work on.
+    \\                             Time away under the detour cutoff is a
+    \\                             detour; longer is off focus. Meetings
+    \\                             pause it. Default project: the one
+    \\                             you're tracking. A focus you had ends
+    \\                             as switched
+    \\  focus done|switched        End the focus: you finished it, or
+    \\                             moved on to something else
+    \\  focus drop                 Forget the focus, as if never set
+    \\  focus detour [<length>]    Show or set the detour cutoff
+    \\                             (default 15m)
+    \\  focuses [<day>] [--last]   The week's focuses, by day
     \\  stop                       Stop tracking
     \\  log [--week] [--org <name>]
     \\                             Time by project, today or the last 7
@@ -127,7 +142,7 @@ pub const usage =
     \\
 ;
 
-const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, hook, here, rex };
+const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, focus, focuses, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, hook, here, rex };
 
 pub fn isCommand(arg: []const u8) bool {
     return std.meta.stringToEnum(Command, arg) != null;
@@ -207,6 +222,8 @@ pub fn run(init: std.process.Init, out: *Io.Writer, err: *Io.Writer, args: []con
         .start => try start(&c, rest),
         .stop => try stop(&c, rest),
         .meetings => try meetings(&c, rest),
+        .focus => try focusCommand(&c, rest),
+        .focuses => try listFocuses(&c, rest),
         .log => try log(&c, rest),
         .orgs => try listOrganizations(&c, rest),
         .org => try organization(&c, rest),
@@ -1493,6 +1510,140 @@ fn here(c: *Ctx, args: []const [:0]const u8) !void {
     }) catch |e| return c.fail("can't record where you are: {t}", .{e});
 }
 
+// ── Focus ───────────────────────────────────────────────────────────────────
+
+const focusing = store.focus;
+
+/// `shifty focus`: show, set, or end what you're focusing on.
+fn focusCommand(c: *Ctx, args: []const [:0]const u8) !void {
+    if (args.len == 0) return focusStatus(c);
+    const first = args[0];
+    if (args.len == 1) {
+        if (std.meta.stringToEnum(focusing.Outcome, first)) |how| return endFocus(c, how);
+        if (std.mem.eql(u8, first, "drop")) return dropFocus(c);
+    }
+    if (std.mem.eql(u8, first, "detour")) return focusDetour(c, args[1..]);
+
+    var words: std.ArrayList(u8) = .empty;
+    var spec: ?[]const u8 = null;
+    var it: Args = .{ .c = c, .cmd = "focus", .list = args };
+    while (it.next()) |arg| {
+        if (eqlAny(arg, &.{ "-p", "--project" })) {
+            spec = try it.value(arg);
+        } else if (arg.len > 1 and arg[0] == '-') {
+            return it.unexpected(arg);
+        } else {
+            if (words.items.len > 0) try words.append(c.arena, ' ');
+            try words.appendSlice(c.arena, arg);
+        }
+    }
+    const note = std.mem.trim(u8, words.items, " \t\r\n");
+    if (note.len == 0) return c.fail("a focus needs a note: what you mean to work on", .{});
+
+    var project_id: ?Uuid = null;
+    if (spec) |sp| {
+        project_id = (try resolve(c, sp)).project_id;
+    } else if (try c.db.runningEntry(c.arena)) |e| {
+        if (e.kind != .meeting) project_id = e.project_id;
+    }
+
+    const prev = try c.db.currentFocus(c.arena);
+    _ = c.db.startFocus(note, project_id, .switched, c.now.ts) catch |e| switch (e) {
+        error.Conflict => return c.fail("another focus was set at the same moment; try again", .{}),
+        else => return e,
+    };
+    if (prev) |p| try c.out.print("Switched from {s} after {f}.\n", .{ p.note, dur(c.now.ts - p.in_ts) });
+    try c.out.print("Focusing on {s}", .{note});
+    if (project_id) |id| try c.out.print(" ({s})", .{try label(c, id, null)});
+    try c.out.writeAll(".\n");
+}
+
+fn focusStatus(c: *Ctx) !void {
+    const now = c.now.ts;
+    if (try c.db.currentFocusRow(c.arena, now)) |row| {
+        const f = row.focus;
+        try c.out.print("Focusing on {s}", .{f.note});
+        if (f.project_id) |id| try c.out.print(" ({s})", .{try label(c, id, null)});
+        try c.out.print(" since {f}.\n", .{clock(f.in_ts, local.utcOffset(f.in_ts))});
+        if (row.stats.away_since) |away| try c.out.print("Away from it since {f} ({f}).\n", .{ clock(away, c.now.utc_offset_secs), dur(now - away) });
+    } else try c.out.writeAll("No focus set. Set one with `shifty focus <what you mean to work on>`.\n");
+
+    const from = fmt.dayStart(now, c.now.utc_offset_secs);
+    const today = try c.db.focusDay(c.arena, from, from + std.time.s_per_day, now);
+    if (today.day.any()) try c.out.print("Today: {f}.\n", .{today.day});
+}
+
+fn endFocus(c: *Ctx, how: focusing.Outcome) !void {
+    const f = try c.db.currentFocus(c.arena) orelse return c.out.writeAll("No focus set.\n");
+    _ = try c.db.endFocus(how, c.now.ts);
+    switch (how) {
+        .done => try c.out.print("Done with {s} after {f}.\n", .{ f.note, dur(c.now.ts - f.in_ts) }),
+        .switched => try c.out.print("Switched from {s} after {f}.\n", .{ f.note, dur(c.now.ts - f.in_ts) }),
+    }
+}
+
+fn dropFocus(c: *Ctx) !void {
+    const f = try c.db.currentFocus(c.arena) orelse return c.out.writeAll("No focus set.\n");
+    try c.db.deleteFocus(f.id, c.now.ts);
+    try c.out.print("Dropped the focus {s}.\n", .{f.note});
+}
+
+fn focusDetour(c: *Ctx, args: []const [:0]const u8) !void {
+    if (args.len > 1) return c.fail("focus detour: unexpected argument '{s}'", .{args[1]});
+    if (args.len == 1) {
+        const secs = time.parseDuration(args[0]) catch return c.fail("invalid length '{s}'; try 15m or 0:20", .{args[0]});
+        if (secs < focusing.min_detour_secs or secs > focusing.max_detour_secs)
+            return c.fail("the detour cutoff goes from {f} to {f}", .{ dur(focusing.min_detour_secs), dur(focusing.max_detour_secs) });
+        try c.db.setSetting(focusing.detour_setting, try std.fmt.allocPrint(c.arena, "{d}", .{secs}), c.now.ts);
+    }
+    try c.out.print("Time away under {f} is a detour; longer is off focus.\n", .{dur(try c.db.detourSecs(c.arena))});
+}
+
+/// `shifty focuses`: the week's focuses, by day.
+fn listFocuses(c: *Ctx, args: []const [:0]const u8) !void {
+    var day: ?i64 = null;
+    var last = false;
+    var it: Args = .{ .c = c, .cmd = "focuses", .list = args };
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--last")) {
+            last = true;
+        } else if (day == null and arg[0] != '-') {
+            day = try parseDay(c, arg);
+        } else return it.unexpected(arg);
+    }
+    var ref = (day orelse fmt.dayStart(c.now.ts, c.now.utc_offset_secs)) + std.time.s_per_day / 2;
+    if (last) ref -= 7 * std.time.s_per_day;
+    const a = c.arena;
+    const first = sheet.weekStart(ref, local.utcOffset(ref), try sheet.weekStartDay(&c.db, a));
+    const days = sheet.weekDays(first, local.utcOffset);
+    const now = c.now.ts;
+    try c.out.print("Focus, week of {f}\n", .{fmt.date(days[0], local.utcOffset(days[0]))});
+
+    const names: Names = try .load(&c.db, a);
+    var week: focusing.Day = .{};
+    for (days[0..7], days[1..8]) |from, to| {
+        if (from > now) break;
+        const d = try c.db.focusDay(a, from, to, now);
+        if (!d.day.any()) continue;
+        week.stats.add(d.day.stats);
+        week.focuses += d.day.focuses;
+        week.done += d.day.done;
+        week.switched += d.day.switched;
+        try c.out.print("\n{f}: {f}\n", .{ fmt.date(from, local.utcOffset(from)), d.day });
+        for (d.focuses) |row| {
+            const f = row.focus;
+            const off = local.utcOffset(f.in_ts);
+            try printSpan(c, @max(f.in_ts, from), if (f.out_ts) |o| @min(o, to) else if (now < to) null else to, off);
+            try c.out.print("  {s: >7}  {s}", .{ try padDur(c, row.stats.on_secs), f.note });
+            if (f.project_id) |id| try c.out.print("  {s}", .{try names.label(a, id, null)});
+            if (f.outcome) |o| if (f.out_ts.? < to) try c.out.print("  ({t})", .{o});
+            try c.out.writeAll("\n");
+        }
+    }
+    if (!week.any()) return c.out.writeAll("\nNo focus set this week.\n");
+    try c.out.print("\nWeek: {f}.\n", .{week});
+}
+
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// `project` or `project/workspace`, by name, ignoring case.
@@ -1613,6 +1764,8 @@ test "isCommand" {
     try testing.expect(isCommand("break"));
     try testing.expect(isCommand("goal"));
     try testing.expect(isCommand("meetings"));
+    try testing.expect(isCommand("focus"));
+    try testing.expect(isCommand("focuses"));
     try testing.expect(!isCommand("-s"));
     try testing.expect(!isCommand("9am"));
 }
