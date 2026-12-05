@@ -278,11 +278,23 @@ final class ShiftStore {
     /// "work", or "meeting" for a call, whose note is its title. Older
     /// cores leave it out, which reads as work.
     var kind: String? = nil
+    /// On work: the meeting it ran during, as a layer over it. On a
+    /// meeting: the call's first entry, which this one picks up again.
+    /// Older cores leave it out.
+    var meetingId: UUID? = nil
+    /// On a meeting: it needs your attention, so nothing layers over it.
+    var focus: Bool? = nil
 
     var start: Date { date(inTs) }
     /// nil while it's running.
     var end: Date? { outTs.map(date) }
     var isMeeting: Bool { kind == "meeting" }
+    /// Work done during a meeting, layered over it.
+    var isLayered: Bool { !isMeeting && meetingId != nil }
+    var isFocusMeeting: Bool { isMeeting && focus == true }
+    /// The call this is part of: a meeting's first entry, or the one work
+    /// ran during. nil for work outside a meeting.
+    var callId: UUID? { isMeeting ? meetingId ?? id : meetingId }
   }
 
   /// A shift on the timesheet, clock in to clock out, with its breaks.
@@ -493,6 +505,29 @@ final class ShiftStore {
       try check(shifty_start_meeting(handle, p, w, title, ts(start), &out))
     }
     return UUID(out)
+  }
+
+  /// Starts work on `project` at `start` as a layer over the meeting
+  /// `meeting` (the call's first entry), or with `rejoin` picks the call up
+  /// again on the meeting's own project and title. The running entry stops
+  /// there.
+  @discardableResult
+  func startInMeeting(
+    _ meeting: UUID, project: UUID?, workspace: UUID?, rejoin: Bool = false, at start: Date
+  ) throws -> UUID {
+    var out = ShiftyId()
+    try withIds(project, workspace) { p, w in
+      try check(
+        shifty_start_in_meeting(handle, p, w, ShiftyId(meeting), rejoin ? 1 : 0, ts(start), &out))
+    }
+    return UUID(out)
+  }
+
+  /// Marks a meeting, the whole call, as one that needs your attention, so
+  /// nothing layers over it, or not. Later meetings with its title take it
+  /// on.
+  func setMeetingFocus(_ id: UUID, _ focus: Bool, now: Date = Date()) throws {
+    try check(shifty_set_meeting_focus(handle, ShiftyId(id), focus ? 1 : 0, ts(now)))
   }
 
   /// Stops the running entry. Returns whether one was running.

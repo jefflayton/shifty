@@ -109,23 +109,19 @@ struct SwitchBannerView: View {
 
   var body: some View {
     Group {
-      if let offer = model.offer, offer.kind != .place {
+      if let offer = model.offer, offer.kind == .meeting {
         MeetingOfferView(model: model, offer: offer)
       } else if let offer = model.offer, let deadline = offer.deadline {
         HStack(spacing: 12) {
           Countdown(start: deadline.addingTimeInterval(-model.preferences.autoSwitchCountdown),
             end: deadline)
           VStack(alignment: .leading, spacing: 1) {
-            Text("\(offer.starts ? "Starting" : "Switching to") \(Text(offer.name).bold())")
-            Text("You're in \(offer.place)" + (offer.from.map { " · from \($0)" } ?? ""))
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .truncationMode(.middle)
+            OfferText(offer: offer)
           }
           .lineLimit(1)
           .frame(maxWidth: 320, alignment: .leading)
           Spacer(minLength: 8)
-          Button(offer.from.map { "Keep \($0)" } ?? "Not Now") { model.keep() }
+          Button(keepLabel(offer)) { model.keep() }
             .lineLimit(1)
           Button(offer.starts ? "Start Now" : "Switch Now") { model.switchNow() }
             .buttonStyle(.borderedProminent)
@@ -133,8 +129,10 @@ struct SwitchBannerView: View {
       } else if let switched = model.switched {
         HStack(spacing: 12) {
           Image(
-            systemName: switched.ended
-              ? "arrow.uturn.backward" : switched.meeting != nil ? "video" : "arrow.triangle.swap"
+            systemName: switched.layered && !switched.ended
+              ? "square.3.layers.3d.down.right"
+              : switched.ended
+                ? "arrow.uturn.backward" : switched.meeting != nil ? "video" : "arrow.triangle.swap"
           )
           .font(.title3)
           .foregroundStyle(.tint)
@@ -166,6 +164,44 @@ struct SwitchBannerView: View {
     .fixedSize()
     .onGeometryChange(for: CGSize.self) { $0.size } action: { resized($0) }
   }
+
+  /// Keeping the meeting, or the work over it, or the project you're on.
+  private func keepLabel(_ offer: AutoSwitchModel.Offer) -> String {
+    switch offer.kind {
+    case .layer: "Stay in Meeting"
+    default: offer.from.map { "Keep \($0)" } ?? "Not Now"
+    }
+  }
+}
+
+/// What a countdown is for: a project to switch to, work over a meeting,
+/// or back to the meeting.
+private struct OfferText: View {
+  let offer: AutoSwitchModel.Offer
+
+  var body: some View {
+    let meeting = offer.meeting ?? AutoSwitchModel.untitled
+    switch offer.kind {
+    case .layer:
+      Text("Working on \(Text(offer.name).bold()) during the meeting")
+      Text("You're in \(offer.place) · \(meeting) still counts as attended")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .truncationMode(.middle)
+    case .rejoin:
+      Text("Back in \(Text(meeting).bold())")
+      Text("You're in \(offer.place) · from \(offer.from ?? "No Project")")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .truncationMode(.middle)
+    default:
+      Text("\(offer.starts ? "Starting" : "Switching to") \(Text(offer.name).bold())")
+      Text("You're in \(offer.place)" + (offer.from.map { " · from \($0)" } ?? ""))
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .truncationMode(.middle)
+    }
+  }
 }
 
 /// What a switch just made says: the project, a meeting logged, or a
@@ -174,7 +210,24 @@ private struct SwitchedText: View {
   let switched: AutoSwitchModel.Switched
 
   var body: some View {
-    if switched.ended {
+    if switched.ended && switched.layered {
+      Text("\(Text(switched.meeting ?? AutoSwitchModel.untitled).bold()) ended")
+      Text("Still on \(switched.name)")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .truncationMode(.middle)
+    } else if switched.layered {
+      Text("Working on \(Text(switched.name).bold())")
+      Text("During \(switched.meeting ?? AutoSwitchModel.untitled), which still counts as attended")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .truncationMode(.middle)
+    } else if switched.rejoined {
+      Text("Back in \(Text(switched.meeting ?? AutoSwitchModel.untitled).bold())")
+      Text("The meeting picks up again")
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    } else if switched.ended {
       Text("\(Text(switched.meeting ?? AutoSwitchModel.untitled).bold()) ended")
       Text(switched.stopped ? "The meeting's logged · timer stopped" : "Back to \(switched.name)")
         .font(.caption)

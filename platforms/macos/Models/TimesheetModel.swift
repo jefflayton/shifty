@@ -956,20 +956,82 @@ import Observation
 // MARK: Meetings
 
 extension TimesheetModel {
-  /// The week's meetings that start on `day`, oldest first.
+  /// The week's meetings that start on `day`, oldest first: each call by
+  /// its first entry, not the parts that pick it up again after work over
+  /// it.
   func meetings(on day: Date) -> [ShiftStore.Entry] {
-    entries(on: day).filter(\.isMeeting)
+    entries(on: day).filter(isCallStart)
+  }
+
+  /// A meeting's first entry, or one whose first entry isn't this week.
+  private func isCallStart(_ entry: ShiftStore.Entry) -> Bool {
+    guard entry.isMeeting else { return false }
+    guard let first = entry.meetingId else { return true }
+    return !sheet.entries.contains { $0.id == first }
   }
 
   /// The days shown with a meeting on them.
   var meetingDays: [Date] { days.filter { !meetings(on: $0).isEmpty } }
 
-  /// How many meetings the week has, and how long they ran.
-  func meetingCount() -> Int { sheet.entries.filter(\.isMeeting).count }
+  /// How many meetings the week has, and how long they ran: time in them,
+  /// not work done over them, which counts for its own project.
+  func meetingCount() -> Int { sheet.entries.filter(isCallStart).count }
 
   func meetingTime(on day: Date? = nil, now: Date) -> TimeInterval {
-    let meetings = day.map { self.meetings(on: $0) } ?? sheet.entries.filter(\.isMeeting)
+    let meetings = (day.map { entries(on: $0) } ?? sheet.entries).filter(\.isMeeting)
     return meetings.reduce(0) { $0 + seconds(of: $1, now: now) }
+  }
+
+  /// Work done over meetings, as layers: on `day`, or the week.
+  func multitaskedTime(on day: Date? = nil, now: Date) -> TimeInterval {
+    let layered = (day.map { entries(on: $0) } ?? sheet.entries).filter(\.isLayered)
+    return layered.reduce(0) { $0 + seconds(of: $1, now: now) }
+  }
+
+  /// A call by its first entry: every part of it, oldest first. Its
+  /// meeting entries, and the work over it.
+  func parts(of meeting: ShiftStore.Entry) -> [ShiftStore.Entry] {
+    let id = meeting.callId ?? meeting.id
+    return sheet.entries.filter { $0.id == id || $0.meetingId == id }.sorted { $0.start < $1.start }
+  }
+
+  /// Work done over `meeting`, by project, longest first: name and time.
+  func multitasked(in meeting: ShiftStore.Entry, now: Date) -> [(name: String, seconds: TimeInterval)] {
+    var byName: [String: TimeInterval] = [:]
+    for part in parts(of: meeting) where part.isLayered {
+      let name = label(project: part.projectId, workspace: part.workspaceId) ?? "No Project"
+      byName[name, default: 0] += seconds(of: part, now: now)
+    }
+    return byName.map { ($0.key, $0.value) }.sorted { $0.seconds > $1.seconds }
+  }
+
+  /// When a call began and, once over, ended: its first entry's start to
+  /// its last part's end, work over it included.
+  func attended(_ meeting: ShiftStore.Entry) -> (start: Date, end: Date?) {
+    let all = parts(of: meeting)
+    let start = all.first?.start ?? meeting.start
+    guard let last = all.last else { return (start, meeting.end) }
+    return (start, last.end)
+  }
+
+  /// The title of the meeting `entry` was worked on during, if it's this
+  /// week.
+  func meetingTitle(of entry: ShiftStore.Entry) -> String? {
+    guard let id = entry.meetingId, let meeting = sheet.entries.first(where: { $0.id == id })
+    else { return nil }
+    return meeting.note ?? AutoSwitchModel.untitled
+  }
+
+  /// Marks a meeting, the whole call, as needing your attention, so work
+  /// elsewhere doesn't layer over it, or not. Later meetings with its
+  /// title take it on.
+  func setMeetingFocus(_ entry: ShiftStore.Entry, _ focus: Bool) {
+    let entry = latest(entry)
+    guard entry.isMeeting, entry.isFocusMeeting != focus,
+      write({ try store.setMeetingFocus(entry.id, focus) }) != nil
+    else { return }
+    let action = focus ? "Focus Meeting" : "Not a Focus Meeting"
+    registerUndo(action) { $0.setMeetingFocus(entry, !focus) }
   }
 
   /// Makes an entry a meeting, its note its title, or plain work again.

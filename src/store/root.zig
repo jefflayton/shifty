@@ -91,6 +91,12 @@ pub const Entry = struct {
     source: Source,
     note: ?[]const u8,
     kind: EntryKind = .work,
+    /// On work: the meeting it ran during, as a layer over it (you worked
+    /// through the call). On a meeting: the call's first entry, which this
+    /// one continues after work layered over it.
+    meeting_id: ?Uuid = null,
+    /// On a meeting: it needs your attention, so nothing layers over it.
+    focus: bool = false,
 };
 
 pub const Shift = struct {
@@ -250,6 +256,8 @@ pub const NewEntry = struct {
     source: Source,
     note: ?[]const u8 = null,
     kind: EntryKind = .work,
+    /// See `Entry.meeting_id`.
+    meeting_id: ?Uuid = null,
 };
 
 const migrations = [_][:0]const u8{
@@ -262,6 +270,7 @@ const migrations = [_][:0]const u8{
     @embedFile("migrations/0007_meetings.sql"),
     @embedFile("migrations/0008_break_days.sql"),
     @embedFile("migrations/0009_organizations.sql"),
+    @embedFile("migrations/0010_meeting_layers.sql"),
 };
 
 pub const Store = struct {
@@ -635,17 +644,80 @@ pub const Store = struct {
         const new: Uuid = .v7(self.io);
         try self.db.exec(
             \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz,
-            \\                     source, note, kind, created_ts, updated_ts)
-            \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            \\                     source, note, kind, meeting_id, created_ts, updated_ts)
+            \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         , .{
             blob(&new),         optBlob(&project_id), optBlob(&e.workspace_id),
             at.ts,              at.utc_offset_secs,   at.tz,
             @tagName(e.source), e.note,               @tagName(e.kind),
-            at.ts,              at.ts,
+            optBlob(&e.meeting_id), at.ts,            at.ts,
         });
+        try self.inheritFocus(new);
 
         try self.commit();
         return new;
+    }
+
+    /// Starts work on `e`'s project at `at` as a layer over the meeting
+    /// `meeting_id` (the call's first entry): you're working through the
+    /// call. The running entry stops there, as `startEntry` stops it. With
+    /// `e.kind` a meeting, it picks the call up again instead: same
+    /// project, title, and focus as `meeting_id`. `NotFound` if that isn't
+    /// a meeting; `Conflict` if it needs your attention (focus) and `e` is
+    /// work.
+    pub fn startInMeeting(self: *Store, e: NewEntry, meeting_id: Uuid, at: Stamp) Error!Uuid {
+        const focus = try self.oneInt(
+            \\SELECT focus FROM entries WHERE id = ? AND kind = 'meeting' AND deleted_ts IS NULL
+        , .{blob(&meeting_id)}) orelse return error.NotFound;
+        var layered = e;
+        layered.meeting_id = meeting_id;
+        if (e.kind == .meeting) {
+            var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+            defer arena.deinit();
+            const first = (try self.entryById(arena.allocator(), meeting_id)) orelse return error.NotFound;
+            layered.project_id = first.project_id;
+            layered.workspace_id = first.workspace_id;
+            layered.note = first.note;
+            return self.startEntry(layered, at);
+        }
+        if (focus != 0) return error.Conflict;
+        return self.startEntry(layered, at);
+    }
+
+    /// Gives a meeting `entry_id` the focus of the meeting it continues,
+    /// else of the last other meeting with its title (case and spaces at
+    /// the ends aside), so a recurring meeting keeps it. Work is left
+    /// alone.
+    fn inheritFocus(self: *Store, entry_id: Uuid) Error!void {
+        try self.db.exec(
+            \\UPDATE entries SET focus = coalesce(
+            \\    (SELECT p.focus FROM entries p WHERE p.id = entries.meeting_id),
+            \\    (SELECT p.focus FROM entries p
+            \\     WHERE p.kind = 'meeting' AND p.deleted_ts IS NULL AND p.meeting_id IS NULL
+            \\       AND p.id <> entries.id AND p.note IS NOT NULL
+            \\       AND lower(trim(p.note)) = lower(trim(entries.note))
+            \\     ORDER BY p.in_ts DESC, p.rowid DESC LIMIT 1),
+            \\    focus)
+            \\WHERE id = ? AND kind = 'meeting'
+        , .{blob(&entry_id)});
+    }
+
+    /// Marks a meeting as needing your attention (`focus`), or as one you
+    /// can work through: the call's first entry and every entry that
+    /// continues it, given any of them. Later meetings with its title take
+    /// it on. `NotFound` unless `entry_id` is a meeting.
+    pub fn setMeetingFocus(self: *Store, entry_id: Uuid, focus: bool, now: i64) Error!void {
+        try self.begin();
+        errdefer self.rollback();
+        const first = try self.oneId(
+            \\SELECT coalesce(meeting_id, id) FROM entries
+            \\WHERE id = ? AND kind = 'meeting' AND deleted_ts IS NULL
+        , .{blob(&entry_id)}) orelse return error.NotFound;
+        try self.db.exec(
+            \\UPDATE entries SET focus = ?, updated_ts = ?
+            \\WHERE kind = 'meeting' AND deleted_ts IS NULL AND (id = ?3 OR meeting_id = ?3)
+        , .{ @as(i64, @intFromBool(focus)), now, blob(&first) });
+        try self.commit();
     }
 
     /// Records time after the fact, like a meeting: an entry with both ends,
@@ -665,6 +737,7 @@ pub const Store = struct {
             out_ts,           @tagName(e.source),   e.note,
             @tagName(e.kind), self.nowTs(),
         });
+        try self.inheritFocus(new);
         try self.commit();
         return new;
     }
@@ -687,12 +760,20 @@ pub const Store = struct {
         try self.begin();
         errdefer self.rollback();
         const project_id = try self.projectFor(edit.project_id, edit.workspace_id);
+        // A running meeting renamed once its call's name is known takes the
+        // focus of the last meeting with that name.
+        const renamed = try self.oneInt(
+            \\SELECT 1 FROM entries
+            \\WHERE id = ? AND kind = 'meeting' AND out_ts IS NULL AND meeting_id IS NULL
+            \\  AND note IS NOT ?
+        , .{ blob(&entry_id), edit.note }) != null;
         try self.db.exec(
             \\UPDATE entries SET project_id = ?, workspace_id = ?, in_ts = ?, out_ts = ?, note = ?,
             \\                   updated_ts = ?
             \\WHERE id = ? AND deleted_ts IS NULL
         , .{ optBlob(&project_id), optBlob(&edit.workspace_id), edit.in_ts, edit.out_ts, edit.note, now, blob(&entry_id) });
         if (self.db.changes() == 0) return error.NotFound;
+        if (renamed) try self.inheritFocus(entry_id);
         try self.commit();
     }
 
@@ -818,7 +899,8 @@ pub const Store = struct {
 
     fn queryEntries(self: *Store, arena: Allocator, comptime where: []const u8, values: anytype) Error![]Entry {
         var stmt = try self.db.prepare(
-            \\SELECT id, project_id, workspace_id, in_ts, utc_offset_secs, tz, out_ts, source, note, kind
+            \\SELECT id, project_id, workspace_id, in_ts, utc_offset_secs, tz, out_ts, source, note, kind,
+            \\       meeting_id, focus
             \\FROM entries
         ++ "\n" ++ where);
         defer stmt.deinit();
@@ -835,6 +917,8 @@ pub const Store = struct {
             .source = std.meta.stringToEnum(Source, stmt.bytes(7)) orelse return error.Corrupt,
             .note = try stmt.optText(arena, 8),
             .kind = std.meta.stringToEnum(EntryKind, stmt.bytes(9)) orelse return error.Corrupt,
+            .meeting_id = try optId(stmt, 10),
+            .focus = stmt.int(11) != 0,
         });
         return out.items;
     }

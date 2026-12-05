@@ -705,6 +705,30 @@ export fn shifty_start_meeting(h: *Handle, project_id: ?*const Id, workspace_id:
     return startEntry(h, project_id, workspace_id, title, in_ts, .meeting, out);
 }
 
+/// Starts work on a project at `in_ts` as a layer over the meeting
+/// `meeting_id` (the call's first entry), or, with `meeting` nonzero, picks
+/// the call up again (its project and title; the ids given are ignored).
+/// The running entry stops there. `not_found` unless `meeting_id` is a
+/// meeting; `conflict` for work over a meeting that needs your attention.
+export fn shifty_start_in_meeting(h: *Handle, project_id: ?*const Id, workspace_id: ?*const Id, meeting_id: Id, meeting: i32, in_ts: i64, out: *Id) Result {
+    var tz_buf: local.TzBuf = undefined;
+    const tz = local.tzName(h.threaded.io(), if (std.c.getenv("TZ")) |v| std.mem.span(v) else null, &tz_buf);
+    const new = h.store.startInMeeting(
+        .{ .project_id = optId(project_id), .workspace_id = optId(workspace_id), .source = .menubar, .kind = if (meeting != 0) .meeting else .work },
+        id(meeting_id),
+        .{ .ts = in_ts, .utc_offset_secs = local.utcOffset(in_ts), .tz = tz },
+    ) catch |e| return result(e);
+    out.* = .{ .bytes = new.bytes };
+    return .ok;
+}
+
+/// Marks a meeting (the whole call) as needing your attention, so nothing
+/// layers over it, or not. `not_found` unless it's a meeting.
+export fn shifty_set_meeting_focus(h: *Handle, entry_id: Id, focus: i32, now: i64) Result {
+    h.store.setMeetingFocus(id(entry_id), focus != 0, now) catch |e| return result(e);
+    return .ok;
+}
+
 fn startEntry(h: *Handle, project_id: ?*const Id, workspace_id: ?*const Id, note: ?[*:0]const u8, ts: i64, kind: store.EntryKind, out: *Id) Result {
     var tz_buf: local.TzBuf = undefined;
     const tz = local.tzName(h.threaded.io(), if (std.c.getenv("TZ")) |v| std.mem.span(v) else null, &tz_buf);
@@ -1011,6 +1035,48 @@ test "C API - meetings" {
     try testing.expectEqual(2400, entries[1].out_ts.?);
     try testing.expectEqualStrings("meeting", entries[2].kind);
     try testing.expectEqualStrings("Planning", entries[2].note.?);
+}
+
+test "C API - work over a meeting, and focus" {
+    var h: ?*Handle = null;
+    try testing.expectEqual(Result.ok, shifty_store_open(":memory:", &h));
+    defer shifty_store_close(h);
+    const s = h.?;
+
+    var company: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_create_project(s, "company", null, null, null, 0, &company));
+    var app: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_create_project(s, "app", null, null, null, 0, &app));
+    var call: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_start_meeting(s, &company, null, "All hands", 1000, &call));
+    var layer: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_start_in_meeting(s, &app, null, call, 0, 1600, &layer));
+    var back: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_start_in_meeting(s, null, null, call, 1, 2200, &back));
+    try testing.expectEqual(Result.ok, shifty_set_meeting_focus(s, back, 1, 2300));
+    try testing.expectEqual(Result.conflict, shifty_start_in_meeting(s, &app, null, call, 0, 2400, &layer));
+    try testing.expectEqual(Result.not_found, shifty_set_meeting_focus(s, .{ .bytes = @splat(7) }, 1, 2400));
+    try testing.expectEqual(Result.ok, shifty_stop_entry(s, 2800));
+
+    var ptr: ?[*]u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(Result.ok, shifty_timesheet_json(s, 0, 86400, &ptr, &len));
+    defer shifty_free(ptr, len);
+    const Parsed = struct {
+        entries: []const struct { kind: []const u8, meeting_id: ?[]const u8, focus: bool },
+    };
+    const parsed = try std.json.parseFromSlice(Parsed, testing.allocator, ptr.?[0..len], .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    const entries = parsed.value.entries;
+    try testing.expectEqual(3, entries.len);
+    try testing.expectEqual(null, entries[0].meeting_id);
+    try testing.expect(entries[0].focus);
+    try testing.expectEqualStrings("work", entries[1].kind);
+    const call_str = id(call).toStr();
+    try testing.expectEqualStrings(&call_str, entries[1].meeting_id.?);
+    try testing.expect(!entries[1].focus);
+    try testing.expectEqualStrings("meeting", entries[2].kind);
+    try testing.expect(entries[2].focus);
 }
 
 test "C API - break presets" {

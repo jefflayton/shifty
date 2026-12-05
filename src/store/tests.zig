@@ -1469,3 +1469,93 @@ test "organizations - create, edit, move a project, delete" {
     try testing.expect((try s.defaultOrganization()).?.eql(personal));
     for (try s.projects(a)) |p| try testing.expect(p.organization_id.?.eql(personal));
 }
+
+test "meetings - work layers over a meeting, counted once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const company = try s.createProject(.{ .name = "company" }, 0);
+    const app = try s.createProject(.{ .name = "app" }, 0);
+
+    // A company-wide call from 1h; at 1h15 you work on the app through it,
+    // back in the call at 1h45, and it ends at 2h.
+    const call = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = "All hands", .kind = .meeting }, at(h));
+    const layer = try s.startInMeeting(.{ .project_id = app, .source = .menubar }, call, at(h + 900));
+    const back = try s.startInMeeting(.{ .project_id = app, .source = .menubar, .kind = .meeting }, call, at(h + 2700));
+    _ = try s.stopEntry(2 * h);
+
+    const day = try s.entriesBetween(a, 0, 24 * h);
+    try testing.expectEqual(3, day.len);
+    // The call's first part, the work over it, and the call again: one
+    // after another, so the hour counts once.
+    try testing.expect(day[0].id.eql(call));
+    try testing.expectEqual(h + 900, day[0].out_ts.?);
+    try testing.expectEqual(null, day[0].meeting_id);
+    try testing.expect(day[1].id.eql(layer));
+    try testing.expectEqual(.work, day[1].kind);
+    try testing.expect(day[1].project_id.?.eql(app));
+    try testing.expect(day[1].meeting_id.?.eql(call));
+    try testing.expectEqual(h + 2700, day[1].out_ts.?);
+    // Back in the call: on the meeting's project and title, whatever was
+    // asked for.
+    try testing.expect(day[2].id.eql(back));
+    try testing.expectEqual(.meeting, day[2].kind);
+    try testing.expect(day[2].project_id.?.eql(company));
+    try testing.expectEqualStrings("All hands", day[2].note.?);
+    try testing.expect(day[2].meeting_id.?.eql(call));
+    var total: i64 = 0;
+    for (day) |e| total += e.out_ts.? - e.in_ts;
+    try testing.expectEqual(h, total);
+
+    // Only a meeting takes a layer.
+    try testing.expectError(error.NotFound, s.startInMeeting(.{ .project_id = app, .source = .menubar }, layer, at(3 * h)));
+    try testing.expectError(error.NotFound, s.startInMeeting(.{ .project_id = app, .source = .menubar }, .v7(io), at(3 * h)));
+}
+
+test "meetings - focus stops layers and stays with the meeting's name" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const company = try s.createProject(.{ .name = "company" }, 0);
+    const app = try s.createProject(.{ .name = "app" }, 0);
+
+    // Monday's stand-up needs you: nothing layers over it.
+    const monday = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = "Stand up", .kind = .meeting }, at(h));
+    try s.setMeetingFocus(monday, true, 10);
+    try testing.expect((try s.entryById(a, monday)).?.focus);
+    try testing.expectError(error.Conflict, s.startInMeeting(.{ .project_id = app, .source = .menubar }, monday, at(h + 600)));
+    _ = try s.stopEntry(h + 900);
+
+    // Tuesday's, named the same give or take case and spaces, is a focus
+    // meeting too; another meeting isn't.
+    const tuesday = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = " stand UP", .kind = .meeting }, at(25 * h));
+    try testing.expect((try s.entryById(a, tuesday)).?.focus);
+    _ = try s.stopEntry(25 * h + 900);
+    const review = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = "Review", .kind = .meeting }, at(26 * h));
+    try testing.expect(!(try s.entryById(a, review)).?.focus);
+
+    // Named once the call says what it is: it takes that name's focus.
+    const later = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = "Teams meeting", .kind = .meeting }, at(27 * h));
+    try testing.expect(!(try s.entryById(a, later)).?.focus);
+    try s.editEntry(later, .{ .project_id = company, .workspace_id = null, .in_ts = 27 * h, .out_ts = null, .note = "Stand up" }, 20);
+    try testing.expect((try s.entryById(a, later)).?.focus);
+
+    // Turned off on one, the next takes that: the last one with the name.
+    try s.setMeetingFocus(later, false, 30);
+    _ = try s.stopEntry(27 * h + 900);
+    const thursday = try s.startEntry(.{ .project_id = company, .source = .menubar, .note = "Stand up", .kind = .meeting }, at(73 * h));
+    try testing.expect(!(try s.entryById(a, thursday)).?.focus);
+
+    // A call picked up again shares its first entry's focus, and setting
+    // it on either sets the whole call.
+    _ = try s.startInMeeting(.{ .project_id = app, .source = .menubar }, thursday, at(73 * h + 300));
+    const again = try s.startInMeeting(.{ .project_id = null, .source = .menubar, .kind = .meeting }, thursday, at(73 * h + 600));
+    try s.setMeetingFocus(again, true, 40);
+    try testing.expect((try s.entryById(a, thursday)).?.focus);
+    try testing.expect((try s.entryById(a, again)).?.focus);
+    try testing.expectError(error.NotFound, s.setMeetingFocus(.v7(io), true, 41));
+}

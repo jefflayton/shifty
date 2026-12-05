@@ -1761,6 +1761,185 @@ do {
   expectEqual(entry?.projectId, web, "on the last meeting's project")
 }
 
+// MARK: Meetings worked through
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let company = try! store.createProject(name: "Company")
+  let shifty = try! store.createProject(name: "Shifty")
+  let situ = try! store.createProject(name: "Situ")
+  let toCompany = ShiftStore.Target(project: company)
+  let toShifty = ShiftStore.Target(project: shifty)
+  let toSitu = ShiftStore.Target(project: situ)
+  typealias Seen = AutoSwitchModel.MeetingSeen
+
+  let prefs = Preferences(defaults: testDefaults())
+  check(prefs.meetingLayers, "work goes over meetings by default")
+  prefs.autoSwitch = true
+  prefs.autoSwitchDelay = 30
+  prefs.autoSwitchCountdown = 10
+  let tracking = TrackingModel(store: store)
+  tracking.choose(project: situ, workspace: nil, now: at(9))
+  tracking.reload(now: at(9, 1))
+  let auto = AutoSwitchModel(tracking: tracking, preferences: prefs)
+
+  // The all hands, logged on the company's project.
+  auto.observeMeeting(Seen(title: "All hands", target: toCompany), now: at(10))
+  auto.switchNow(now: at(10, 1))
+  tracking.reload(now: at(10, 1))
+  check(tracking.running?.isMeeting == true, "in the meeting")
+  let call = tracking.running!.id
+  expectEqual(tracking.call?.id, call, "the call is its first entry")
+  auto.dismissSwitched()
+
+  // Working on Shifty during it: offered after the delay, then counted
+  // down, as a layer over the meeting.
+  auto.observe(toShifty, place: "shifty", now: at(10, 5))
+  check(auto.offer == nil, "not straight away")
+  auto.observe(toShifty, place: "shifty", now: at(10, 5) + 30)
+  expectEqual(auto.offer?.kind, .layer)
+  expectEqual(auto.offer?.name, "Shifty")
+  expectEqual(auto.offer?.meeting, "All hands")
+  check(auto.offer?.deadline != nil, "counts down")
+  auto.tick(now: at(10, 6))
+  tracking.reload(now: at(10, 6))
+  check(tracking.running?.isLayered == true, "over the meeting")
+  expectEqual(tracking.runningTarget, toShifty)
+  expectEqual(tracking.running?.start, at(10, 5), "from when you got there")
+  expectEqual(tracking.running?.meetingId, call)
+  expectEqual(tracking.call?.id, call, "still in the call")
+  check(auto.switched?.layered == true, "says so")
+  auto.dismissSwitched()
+  auto.observe(toShifty, place: "shifty", now: at(10, 10))
+  check(auto.offer == nil, "nothing more on Shifty")
+  // Teams' meeting logs nothing new while work's over it.
+  auto.observeMeeting(Seen(title: "All hands", target: toCompany), now: at(10, 11))
+  check(auto.offer == nil, "no meeting offer")
+
+  // Back on the meeting's project: the meeting picks up again.
+  auto.observe(toCompany, place: "company", now: at(10, 20))
+  auto.observe(toCompany, place: "company", now: at(10, 20) + 30)
+  expectEqual(auto.offer?.kind, .rejoin)
+  expectEqual(auto.offer?.name, "All hands")
+  auto.switchNow(now: at(10, 21))
+  tracking.reload(now: at(10, 21))
+  check(tracking.running?.isMeeting == true, "the meeting again")
+  expectEqual(tracking.runningTarget, toCompany)
+  expectEqual(tracking.running?.note, "All hands", "with its title")
+  expectEqual(tracking.running?.meetingId, call, "part of the same call")
+  expectEqual(tracking.running?.start, at(10, 20))
+  check(auto.switched?.rejoined == true, "says so")
+  auto.dismissSwitched()
+
+  // Picking another project during the call layers too, and keeping the
+  // offer instead holds it off.
+  tracking.choose(project: situ, workspace: nil, now: at(10, 40))
+  tracking.reload(now: at(10, 41))
+  check(tracking.running?.isLayered == true, "picked by hand: a layer")
+  expectEqual(tracking.runningTarget, toSitu)
+  tracking.choose(project: situ, workspace: nil, now: at(10, 42))
+  tracking.reload(now: at(10, 42))
+  expectEqual(tracking.running?.start, at(10, 40), "picking it again changes nothing")
+
+  // The call ends while you work over it: the work goes on, as plain work.
+  auto.observeMeeting(nil, now: at(11))
+  tracking.reload(now: at(11, 1))
+  check(tracking.running?.isLayered == false && tracking.running?.isMeeting == false, "plain work")
+  expectEqual(tracking.runningTarget, toSitu)
+  expectEqual(tracking.running?.start, at(11), "from when the call ended")
+  check(tracking.call == nil, "no call")
+  check(auto.switched?.ended == true && auto.switched?.layered == true, "says the meeting ended")
+  auto.dismissSwitched()
+
+  // On the timesheet: one meeting, attended 10 to 11, with work over it,
+  // and every hour counted once.
+  let sheet = TimesheetModel(store: store, calendar: cal, now: at(12))
+  sheet.reload()
+  expectEqual(sheet.meetingCount(), 1, "one call, in three parts")
+  expectEqual(sheet.meetings(on: at(0)).map(\.id), [call])
+  let first = sheet.meetings(on: at(0)).first!
+  expectEqual(sheet.parts(of: first).count, 4, "meeting, Shifty, meeting, Situ")
+  expectEqual(sheet.attended(first).start, at(10))
+  expectEqual(sheet.attended(first).end, at(11))
+  expectEqual(sheet.meetingTime(now: at(12)), 25 * 60, "time in the meeting")
+  expectEqual(sheet.multitaskedTime(now: at(12)), 35 * 60, "worked through")
+  let worked = sheet.multitasked(in: first, now: at(12))
+  expectEqual(worked.map { $0.name }, ["Situ", "Shifty"], "longest first")
+  expectEqual(worked.map { $0.seconds }, [20 * 60, 15 * 60])
+  expectEqual(sheet.total(now: at(12)), 3 * 3600, "9 to 12, counted once")
+  let layered = sheet.sheet.entries.first { $0.isLayered }!
+  expectEqual(sheet.meetingTitle(of: layered), "All hands")
+
+  // A focus meeting: turned on while you work over it, the meeting picks
+  // up again, and nothing layers after.
+  auto.observeMeeting(Seen(title: "Design review", target: toCompany), now: at(13))
+  auto.switchNow(now: at(13, 1))
+  auto.dismissSwitched()
+  auto.observe(toShifty, place: "shifty", now: at(13, 5))
+  auto.observe(toShifty, place: "shifty", now: at(13, 5) + 30)
+  auto.switchNow(now: at(13, 6))
+  tracking.reload(now: at(13, 6))
+  check(tracking.running?.isLayered == true, "over the review")
+  auto.dismissSwitched()
+  auto.setFocus(true, now: at(13, 10))
+  tracking.reload(now: at(13, 10))
+  check(tracking.running?.isMeeting == true, "back in the meeting")
+  check(tracking.call?.isFocusMeeting == true, "a focus meeting")
+  expectEqual(tracking.running?.start, at(13, 10))
+  check(auto.switched?.rejoined == true, "says so")
+  auto.undoSwitch()
+  tracking.reload(now: at(13, 11))
+  check(tracking.running?.isLayered == true, "undo goes back to Shifty")
+  check(tracking.call?.isFocusMeeting == true, "still a focus meeting")
+  auto.observe(toCompany, place: "company", now: at(13, 12))
+  auto.observe(toCompany, place: "company", now: at(13, 13))
+  check(auto.offer == nil, "a focus meeting offers no layers")
+  tracking.choose(project: company, workspace: nil, now: at(13, 14))
+  tracking.reload(now: at(13, 14))
+  check(tracking.running?.isMeeting == true, "picking the meeting's project rejoins it")
+  expectEqual(tracking.running?.note, "Design review")
+  check(tracking.running?.isFocusMeeting == true, "the whole call is a focus meeting")
+  auto.observe(toShifty, place: "shifty", now: at(13, 15))
+  auto.observe(toShifty, place: "shifty", now: at(13, 16))
+  check(auto.offer == nil, "still none")
+  tracking.choose(project: shifty, workspace: nil, now: at(13, 20))
+  tracking.reload(now: at(13, 20))
+  check(tracking.running?.isLayered == false, "picking another project leaves the meeting")
+  auto.observeMeeting(nil, now: at(13, 30))
+  auto.dismissSwitched()
+
+  // The next one with that name is a focus meeting too.
+  auto.observeMeeting(Seen(title: " design REVIEW", target: toCompany), now: at(14))
+  auto.switchNow(now: at(14, 1))
+  tracking.reload(now: at(14, 1))
+  check(tracking.running?.isFocusMeeting == true, "remembered by name")
+  auto.dismissSwitched()
+  auto.observe(toShifty, place: "shifty", now: at(14, 5))
+  auto.observe(toShifty, place: "shifty", now: at(14, 6))
+  check(auto.offer == nil, "no layer")
+  // Turned off: work layers again; and not at all with layers off.
+  auto.setFocus(false, now: at(14, 7))
+  prefs.meetingLayers = false
+  auto.observe(toShifty, place: "shifty", now: at(14, 8))
+  auto.observe(toShifty, place: "shifty", now: at(14, 9))
+  check(auto.offer == nil, "layers off")
+  prefs.meetingLayers = true
+  auto.observe(toShifty, place: "shifty", now: at(14, 10))
+  auto.observe(toShifty, place: "shifty", now: at(14, 11))
+  expectEqual(auto.offer?.kind, .layer, "not a focus meeting any more")
+  // Keep: held off for a while.
+  auto.keep(now: at(14, 11))
+  check(auto.offer == nil, "kept")
+  auto.observe(toShifty, place: "shifty", now: at(14, 12))
+  auto.observe(toShifty, place: "shifty", now: at(14, 13))
+  check(auto.offer == nil, "not offered again yet")
+  tracking.reload(now: at(14, 13))
+  check(tracking.running?.isMeeting == true, "still in the meeting")
+  auto.observeMeeting(nil, now: at(14, 30))
+}
+
 for name in ["shifty-tests", "shifty-tests-none"] {
   UserDefaults.standard.removePersistentDomain(forName: name)
 }

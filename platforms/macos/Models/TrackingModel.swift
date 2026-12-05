@@ -9,8 +9,15 @@ import Observation
   private(set) var projects: [ShiftStore.Project] = []
   private(set) var workspaces: [ShiftStore.Workspace] = []
   private(set) var organizations: [ShiftStore.Organization] = []
+  /// The meeting the running entry is part of, by its first entry: the
+  /// running meeting's, or the one work runs over as a layer.
+  private(set) var call: ShiftStore.Entry?
 
   @ObservationIgnored let store: ShiftStore
+  /// Whether work picked now goes over the running meeting as a layer: a
+  /// call is on and layering is turned on. Set by auto-switch, which sees
+  /// the call.
+  @ObservationIgnored var layersOn: () -> Bool = { false }
   /// Runs after a change here: starting a timer ends a break, which the
   /// shift needs to pick up.
   @ObservationIgnored var didChange: (() -> Void)?
@@ -27,9 +34,22 @@ import Observation
       if sheet.projects != projects { projects = sheet.projects }
       if sheet.workspaces != workspaces { workspaces = sheet.workspaces }
       if sheet.organizations != organizations { organizations = sheet.organizations }
+      let first = try callEntry(of: fresh, in: sheet, now: now)
+      if first != call { call = first }
     } catch {
       log("tracking reload:", error)
     }
+  }
+
+  /// The first entry of the meeting `entry` is part of: in `sheet` when
+  /// it's the running one, else looked up over the day before.
+  private func callEntry(
+    of entry: ShiftStore.Entry?, in sheet: ShiftStore.Timesheet, now: Date
+  ) throws -> ShiftStore.Entry? {
+    guard let entry, let id = entry.callId else { return nil }
+    if let found = sheet.entries.first(where: { $0.id == id }) { return found }
+    let day = DateInterval(start: entry.start.addingTimeInterval(-24 * 3600), end: max(now, entry.start))
+    return try store.timesheet(day).entries.first { $0.id == id }
   }
 
   /// Stops the timer where a planned break (like a class) began, once one
@@ -79,6 +99,21 @@ import Observation
   /// new one starts.
   func choose(project: UUID?, workspace: UUID?, now: Date = Date()) {
     reload(now: now)
+    // The meeting's own project while you work over it: back in the
+    // meeting.
+    if let call, running?.isLayered == true, project != nil, project == call.projectId {
+      _ = rejoin(since: now, now: now)
+      return
+    }
+    // Another project during a call you're working through: a layer over
+    // the meeting, so it still shows as attended.
+    if let call, let project, project != call.projectId, layersOn(), !call.isFocusMeeting {
+      if running?.isLayered == true && runningTarget == ShiftStore.Target(project: project, workspace: workspace) {
+        return
+      }
+      _ = layer(.init(project: project, workspace: workspace), since: now, now: now)
+      return
+    }
     if let running {
       // Picking a meeting's own project goes back to work on it.
       if running.projectId == project && running.workspaceId == workspace && !running.isMeeting {
@@ -231,6 +266,78 @@ import Observation
         try self.store.editEntry(
           meeting.id, project: meeting.projectId, workspace: meeting.workspaceId,
           start: meeting.start, end: nil, note: meeting.note)
+      }
+    }
+  }
+
+  /// Works on `target` from `since` (clamped to after the running entry
+  /// started, and not past `now`) as a layer over the running call: the
+  /// meeting, or the work already over it, ends there. Returns what puts
+  /// it back, or nil if nothing changed: no call, or one that needs your
+  /// attention.
+  func layer(_ target: ShiftStore.Target, since: Date, now: Date = Date()) -> (() -> Void)? {
+    reload(now: now)
+    guard let old = running, let call, !call.isFocusMeeting, runningTarget != target || old.isMeeting
+    else { return nil }
+    let at = min(now, max(since, old.start.addingTimeInterval(1)))
+    guard
+      let new = write({
+        try store.startInMeeting(
+          call.id, project: target.project, workspace: target.workspace, at: at)
+      })
+    else { return nil }
+    return reopen(old, deleting: new)
+  }
+
+  /// Picks the running call back up from `since` (clamped as `layer`
+  /// does): the work over it ends there, and the meeting runs again on its
+  /// own project. Returns what puts it back, or nil if no work runs over a
+  /// meeting.
+  func rejoin(since: Date, now: Date = Date()) -> (() -> Void)? {
+    reload(now: now)
+    guard let old = running, old.isLayered, let call else { return nil }
+    let at = min(now, max(since, old.start.addingTimeInterval(1)))
+    guard
+      let new = write({
+        try store.startInMeeting(call.id, project: nil, workspace: nil, rejoin: true, at: at)
+      })
+    else { return nil }
+    return reopen(old, deleting: new)
+  }
+
+  /// The call that work runs over ended at `end` (clamped as `layer`
+  /// does): the work goes on from then as plain work on its project.
+  /// Returns what puts it back, or nil if no work runs over a meeting.
+  func leaveCall(at end: Date, now: Date = Date()) -> (() -> Void)? {
+    reload(now: now)
+    guard let old = running, old.isLayered else { return nil }
+    let at = min(now, max(end, old.start.addingTimeInterval(1)))
+    guard
+      let new = write({
+        try store.startEntry(
+          project: old.projectId, workspace: old.workspaceId, note: old.note, now: at)
+      })
+    else { return nil }
+    return reopen(old, deleting: new)
+  }
+
+  /// Marks the meeting `entry` is part of as needing your attention, or
+  /// not. Meetings with its title later take it on.
+  func setFocus(_ entry: ShiftStore.Entry, _ focus: Bool) {
+    guard let id = entry.callId else { return }
+    write { try store.setMeetingFocus(id, focus) }
+  }
+
+  /// What takes back starting `new` after `old`: `new` goes and `old`
+  /// runs again.
+  private func reopen(_ old: ShiftStore.Entry, deleting new: UUID) -> () -> Void {
+    return { [weak self] in
+      self?.write {
+        guard let self else { return }
+        try self.store.deleteEntry(new)
+        try self.store.editEntry(
+          old.id, project: old.projectId, workspace: old.workspaceId, start: old.start, end: nil,
+          note: old.note)
       }
     }
   }

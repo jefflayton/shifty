@@ -49,8 +49,10 @@ struct MeetingsView: View {
   private func subtitle(now: Date) -> String {
     let count = model.meetingCount()
     guard count > 0 else { return "No meetings" }
+    let through = model.multitaskedTime(now: now)
     return "\(count) \(count == 1 ? "meeting" : "meetings") · "
       + TimesheetFormat.duration(model.meetingTime(now: now))
+      + (through > 0 ? " · \(TimesheetFormat.duration(through)) worked through" : "")
   }
 
   /// Today if it's this week, else the week's first day.
@@ -108,11 +110,62 @@ private struct MeetingDay: View {
       .padding(.horizontal, 6)
       GroupedRows(minRowHeight: 38, rowInset: 10) {
         ForEach(model.meetings(on: day)) { entry in
-          EntryRow(model: model, entry: entry, now: now)
-            .padding(.vertical, 2)
+          VStack(alignment: .leading, spacing: 2) {
+            EntryRow(model: model, entry: entry, now: now)
+            MeetingLayers(model: model, meeting: entry, now: now)
+          }
+          .padding(.vertical, 2)
         }
       }
     }
+  }
+}
+
+/// Under a meeting: when you attended it and what you worked on through
+/// it, which counts for those projects, not the meeting's; and whether it
+/// needs your attention.
+private struct MeetingLayers: View {
+  let model: TimesheetModel
+  let meeting: ShiftStore.Entry
+  let now: Date
+
+  var body: some View {
+    let through = model.multitasked(in: meeting, now: now)
+    let title = meeting.note ?? AutoSwitchModel.untitled
+    HStack(spacing: 6) {
+      if through.isEmpty {
+        Text(meeting.isFocusMeeting ? "Needs your attention" : "Nothing else worked on")
+          .foregroundStyle(.tertiary)
+      } else {
+        let attended = model.attended(meeting)
+        let span =
+          attended.start.formatted(date: .omitted, time: .shortened) + "–"
+          + (attended.end?.formatted(date: .omitted, time: .shortened) ?? "now")
+        let total = through.reduce(0) { $0 + $1.seconds }
+        let list = through.map { "\($0.name) \(TimesheetFormat.duration($0.seconds))" }
+          .joined(separator: ", ")
+        Image(systemName: "square.3.layers.3d.down.right")
+          .foregroundStyle(.secondary)
+        Text("Attended \(span) · worked through \(TimesheetFormat.duration(total)): \(list)")
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .help(
+            "You worked on other projects during \(title). That time counts for them, once, and the meeting still counts as attended.")
+      }
+      Spacer(minLength: 8)
+      Toggle(
+        "Focus Meeting",
+        isOn: Binding(
+          get: { meeting.isFocusMeeting },
+          set: { model.setMeetingFocus(meeting, $0) })
+      )
+      .toggleStyle(.checkbox)
+      .help(
+        "A focus meeting needs your attention: work elsewhere doesn't layer over it. Meetings named \(title) keep the setting.")
+    }
+    .font(.caption)
+    .padding(.leading, 26)
   }
 }
 
@@ -131,11 +184,15 @@ private struct TeamsCalls: View {
           .disabled(!preferences.autoSwitch)
         Toggle("Log them without asking", isOn: $preferences.meetingAutoLog)
           .disabled(!preferences.autoSwitch || !preferences.meetingSwitch)
+        Toggle(
+          "Work through meetings that aren't focus meetings", isOn: $preferences.meetingLayers
+        )
+        .disabled(!preferences.autoSwitch || !preferences.meetingSwitch)
         MeetingCalendarToggle(preferences: preferences)
       }
       Text(
         preferences.autoSwitch
-          ? "A call goes on the project whose keyword is in its name, else on the running timer's. When it ends, what ran before picks up again. Spaces and dashes don't matter: “stand up” matches Standup and Stand-up. It's named for the Calendar event going on when it began, if you let it, else for what Teams shows. A call with no event is “Call with” whoever Teams names."
+          ? "A call goes on the project whose keyword is in its name, else on the running timer's. When it ends, what ran before picks up again. Spaces and dashes don't matter: “stand up” matches Standup and Stand-up. It's named for the Calendar event going on when it began, if you let it, else for what Teams shows. A call with no event is “Call with” whoever Teams names.\n\nWorking through a meeting: stay a while somewhere linked to another project during a call and that project gets the time, as a layer over the meeting, which still counts as attended. Each minute counts once. Back in Teams, the meeting picks up again. A focus meeting never layers, and meetings with the same name keep the setting."
           : "Turn on auto-switch in Settings to log Teams calls."
       )
       .font(.callout)

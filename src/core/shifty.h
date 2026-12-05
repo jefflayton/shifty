@@ -222,6 +222,22 @@ ShiftyResult shifty_start_entry(ShiftyStore *store, const ShiftyId *project_id,
 ShiftyResult shifty_start_meeting(ShiftyStore *store, const ShiftyId *project_id,
                                   const ShiftyId *workspace_id, const char *title, int64_t in_ts,
                                   ShiftyId *out);
+// Starts work on a project at `in_ts` as a layer over the meeting
+// `meeting_id` (the call's first entry): you're working through the call.
+// With `meeting` nonzero it picks the call up again instead, on the meeting's
+// project and title (the ids given are ignored). The running entry stops
+// there. Entries say which meeting they ran during, or continue, as
+// "meeting_id", and a meeting that needs your attention has "focus":true.
+// SHIFTY_NOT_FOUND unless `meeting_id` is a meeting; SHIFTY_CONFLICT for work
+// over a focus meeting.
+ShiftyResult shifty_start_in_meeting(ShiftyStore *store, const ShiftyId *project_id,
+                                     const ShiftyId *workspace_id, ShiftyId meeting_id,
+                                     int32_t meeting, int64_t in_ts, ShiftyId *out);
+// Marks a meeting, the whole call, as needing your attention (`focus`
+// nonzero), so nothing layers over it, or not. Later meetings with its title
+// take it on. SHIFTY_NOT_FOUND unless it's a meeting.
+ShiftyResult shifty_set_meeting_focus(ShiftyStore *store, ShiftyId entry_id, int32_t focus,
+                                      int64_t now);
 // Stops the running entry; SHIFTY_NONE if nothing was running.
 ShiftyResult shifty_stop_entry(ShiftyStore *store, int64_t now);
 
