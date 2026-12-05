@@ -240,19 +240,57 @@ struct WeekStrip: View {
     let scale = max(
       Self.fullDay,
       days.map { max(model.total(on: $0, now: now), model.worked(on: $0, now: now)) }.max() ?? 0)
-    HStack(alignment: .bottom, spacing: 6) {
-      ForEach(days, id: \.self) { day in
-        DayColumn(model: model, day: day, now: now, scale: scale) { select(day) }
+    VStack(alignment: .trailing, spacing: 4) {
+      HStack(alignment: .bottom, spacing: 6) {
+        ForEach(days, id: \.self) { day in
+          DayColumn(model: model, day: day, now: now, scale: scale) { select(day) }
+        }
+      }
+      .background(alignment: .top) {
+        // The full-day line, at the height a full day reaches: below the
+        // column's 6pt top padding and the bar frame's 2pt of headroom.
+        Rectangle()
+          .fill(.quaternary)
+          .frame(height: 1)
+          .padding(.top, 6 + 2 + Self.barHeight * (1 - Self.fullDay / scale))
+          .allowsHitTesting(false)
+      }
+      if !model.hidesShifts {
+        WeekLegend()
       }
     }
-    .background(alignment: .top) {
-      // The full-day line, at the height a full day reaches.
-      Rectangle()
-        .fill(.quaternary)
-        .frame(height: 1)
-        .padding(.top, 6 + Self.barHeight * (1 - Self.fullDay / scale))
-        .allowsHitTesting(false)
+  }
+}
+
+/// What a day bar's parts mean: the outline is time on shift, the colors
+/// time tracked to projects.
+struct WeekLegend: View {
+  var body: some View {
+    HStack(spacing: 12) {
+      HStack(spacing: 4) {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+          .fill(.primary.opacity(0.12))
+          .overlay(
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+              .strokeBorder(.primary.opacity(0.25), lineWidth: 1)
+          )
+          .frame(width: 8, height: 10)
+        Text("On shift")
+      }
+      HStack(spacing: 4) {
+        RoundedRectangle(cornerRadius: 2, style: .continuous)
+          .fill(.secondary)
+          .frame(width: 8, height: 10)
+        Text("Tracked to projects")
+      }
     }
+    .font(.caption2)
+    .foregroundStyle(.secondary)
+    .help(
+      "Gray outline: time on shift, breaks left out. Colors: time tracked to projects. "
+        + "Gray showing above the colors is shift time not tracked to a project; "
+        + "colors above the outline are time tracked off the clock.")
+    .accessibilityElement(children: .combine)
   }
 }
 
@@ -294,19 +332,41 @@ struct DayColumn: View {
     }
     .buttonStyle(.plain)
     .onHover { hovered = $0 }
-    .help("Show \(day.formatted(.dateTime.weekday(.wide)))")
+    .help(summary(total: total) + "\nClick to show \(day.formatted(.dateTime.weekday(.wide))).")
     .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).month().day()))
-    .accessibilityValue(TimesheetFormat.duration(total))
+    .accessibilityValue(summary(total: total))
   }
 
-  /// Segments bottom up, biggest project first, in an outline as tall as
-  /// the shift; an empty day is a stub.
+  /// The bar in words: time on shift (the outline), time tracked (the
+  /// colors), and where the two part ways.
+  private func summary(total: TimeInterval) -> String {
+    let worked = model.worked(on: day, now: now)
+    var lines: [String] = []
+    if worked > 0 { lines.append("\(TimesheetFormat.duration(worked)) on shift (outline)") }
+    lines.append("\(TimesheetFormat.duration(total)) tracked to projects (colors)")
+    if worked > 0 {
+      let untracked = model.shownShifts(on: day).reduce(0) { $0 + model.untracked($1, now: now) }
+      let offClock = total - (worked - untracked)
+      if untracked >= 60 { lines.append("\(TimesheetFormat.duration(untracked)) of the shift untracked") }
+      if offClock >= 60 { lines.append("\(TimesheetFormat.duration(offClock)) tracked off the clock") }
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  /// Segments bottom up, biggest project first and personal time last, in
+  /// an outline as tall as the shift; an empty day is a stub. The stack is
+  /// exactly as tall as the time tracked, so gray above it is shift time
+  /// not tracked, and color above the outline is time tracked off the clock.
   @ViewBuilder private func bar(total: TimeInterval) -> some View {
     let worked = model.worked(on: day, now: now)
     if total <= 0 && worked <= 0 {
       Capsule().fill(.quaternary).frame(height: 3)
     } else {
-      let rows = model.totalsByProject(on: day, now: now)
+      let all = model.totalsByProject(on: day, now: now)
+      let isPersonal = { (row: (project: UUID?, seconds: TimeInterval)) in
+        model.organizationOf(project: row.project)?.tracking == .auto
+      }
+      let rows = all.filter { !isPersonal($0) } + all.filter(isPersonal)
       // The shift, a lighter column the projects stack up inside.
       ZStack(alignment: .bottom) {
         if worked > 0 {
@@ -319,11 +379,17 @@ struct DayColumn: View {
             .frame(height: max(4, WeekStrip.barHeight * worked / scale))
             .help("\(TimesheetFormat.duration(worked)) on shift")
         }
-        VStack(spacing: 1.5) {
-          ForEach(Array(rows.reversed().enumerated()), id: \.offset) { _, row in
+        // Each segment takes exactly its share of the height; the gap
+        // between segments comes out of the segment below it, not on top,
+        // so the stack never grows past the time tracked.
+        VStack(spacing: 0) {
+          ForEach(Array(rows.reversed().enumerated()), id: \.offset) { i, row in
+            let height = WeekStrip.barHeight * row.seconds / scale
+            let gap: CGFloat = i == 0 ? 0 : 1.5
             Rectangle()
               .fill(ProjectColor.color(row.project, in: model))
-              .frame(height: max(2, WeekStrip.barHeight * row.seconds / scale))
+              .frame(height: max(1, height - gap))
+              .padding(.top, min(gap, max(0, height - 1)))
           }
         }
         .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
