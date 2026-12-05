@@ -20,12 +20,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// The timesheet and projects; nil without the store.
   lazy var mainWindow: MainWindow? = store.map { store in
     let window = MainWindow(
-      store: store, preferences: preferences, shift: model, autoSwitch: autoSwitch)
+      store: store, preferences: preferences, shift: model, autoSwitch: autoSwitch, focus: focus)
     // A clock in or break moved on the timesheet: the popover reads it before
     // it saves its own copy over it.
     window.didChange = { [weak self] in
       self?.model.pull()
       self?.tracking?.reload()
+      self?.focus?.reload()
     }
     return window
   }
@@ -36,10 +37,20 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // Starting a timer ends a break in progress.
     tracking.didChange = { [weak self] in
       self?.model.pull()
+      self?.focus?.reload()
       if self?.mainWindow?.isVisible == true { self?.mainWindow?.reload() }
     }
     return tracking
   }
+  /// What you mean to work on, apart from what the timer tracks.
+  lazy var focus = tracking.map { tracking in
+    let focus = FocusModel(store: tracking.store, tracking: tracking, preferences: preferences)
+    focus.didChange = { [weak self] in
+      if self?.mainWindow?.isVisible == true { self?.mainWindow?.reload() }
+    }
+    return focus
+  }
+  private var focusBanner: FocusBanner?
   /// Moves the timer to the project linked to where you work.
   lazy var autoSwitch = tracking.map { AutoSwitchModel(tracking: $0, preferences: preferences) }
   /// Tracks your own projects off the clock, by themselves.
@@ -91,6 +102,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       rexWatcher = RexWatcher()
       followRex()
     }
+    if let focus {
+      let banner = FocusBanner(model: focus)
+      focus.promptChanged = { [weak banner] in banner?.update() }
+      focusBanner = banner
+      focus.reload()
+    }
 
     setupMenu()
 
@@ -103,7 +120,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     let host = NSHostingController(
       rootView: PopoverView(
         updater: updateController.updater, model: model, preferences: preferences,
-        loginItem: loginItem, tracking: tracking, autoSwitch: autoSwitch,
+        loginItem: loginItem, tracking: tracking, autoSwitch: autoSwitch, focus: focus,
         openTimesheet: store == nil ? nil : { [weak self] in self?.showMainWindow() },
         openSettings: { [weak self] in self?.showSettings() },
         clocked: { [weak self] event in self?.offerClockLink(event) }))
@@ -185,11 +202,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       // Off the clock, a new day starts without yesterday's breaks.
       model.rollOverIfStale()
     }
-    guard let store, let version = try? store.dataVersion(), version != storeVersion else { return }
+    guard let store, let version = try? store.dataVersion(), version != storeVersion else {
+      // Focus counts move with the clock, and its questions come on time.
+      focus?.tick()
+      return
+    }
     storeVersion = version
     model.pull()
     preferences.pull()
     tracking?.reload()
+    focus?.reload()
     if mainWindow?.isVisible == true { mainWindow?.reload() }
   }
 
@@ -234,6 +256,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   @objc func showBreaks() {
     popover.close()
     mainWindow?.show(.breaks)
+  }
+
+  @objc func showFocus() {
+    popover.close()
+    mainWindow?.show(.focus)
   }
 
   /// An alarm's Clock Out: ends the shift as the popover's would, without
@@ -355,7 +382,7 @@ extension AppDelegate: NSMenuItemValidation {
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     // Without the store there's no timesheet.
-    case #selector(showTimesheet), #selector(showProjects): store != nil
+    case #selector(showTimesheet), #selector(showProjects), #selector(showFocus): store != nil
     default: true
     }
   }
@@ -459,6 +486,8 @@ func setupMenu() {
     withTitle: "Breaks", action: #selector(AppDelegate.showBreaks), keyEquivalent: "3")
   windowMenu.addItem(
     withTitle: "Projects", action: #selector(AppDelegate.showProjects), keyEquivalent: "4")
+  windowMenu.addItem(
+    withTitle: "Focus", action: #selector(AppDelegate.showFocus), keyEquivalent: "5")
   windowMenu.addItem(.separator())
   windowMenu.addItem(
     withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),

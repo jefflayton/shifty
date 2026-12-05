@@ -90,6 +90,22 @@ struct SettingsPane: View {
     }
 
     Section {
+      DurationStepper(
+        "Detours last up to", value: $preferences.focusDetour,
+        in: (5 * 60)...Preferences.focusDetourRange.upperBound, step: 5 * 60)
+      Toggle("Ask when you've been away longer", isOn: $preferences.focusNudge)
+      Toggle("Offer to go back after a meeting", isOn: $preferences.focusBackAfterMeeting)
+    } header: {
+      Text("Focus")
+    } footer: {
+      Text(
+        "Set a focus from the menu bar: what you mean to work on. Time on another project shorter than this is a detour; longer is off focus, and Shifty asks whether you've switched. Meetings pause the focus. Shared with the TUI and CLI (shifty focus detour)."
+      )
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+    }
+
+    Section {
       CommandLineToolRow(status: $tool)
     } header: {
       Text("Command Line")
