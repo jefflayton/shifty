@@ -7,6 +7,7 @@ enum MainScreen: String, CaseIterable, Identifiable {
   case meetings = "Meetings"
   case breaks = "Breaks"
   case projects = "Projects"
+  case focus = "Focus"
 
   var id: Self { self }
 
@@ -16,6 +17,7 @@ enum MainScreen: String, CaseIterable, Identifiable {
     case .meetings: "video"
     case .breaks: "cup.and.saucer"
     case .projects: "folder"
+    case .focus: "scope"
     }
   }
 }
@@ -34,6 +36,8 @@ struct MainView: View {
   let shift: ShiftModel?
   /// For the Meetings page's last call.
   let autoSwitch: AutoSwitchModel?
+  /// For the Focus page; nil without the store.
+  var focus: FocusModel? = nil
   @Bindable var navigation: MainNavigation
 
   var body: some View {
@@ -56,6 +60,12 @@ struct MainView: View {
       case .breaks:
         BreaksView(model: timesheet, oneOffs: oneOffs, preferences: preferences, shift: shift)
       case .projects: ProjectsView(model: projects)
+      case .focus:
+        if let focus {
+          FocusView(model: timesheet, focus: focus)
+        } else {
+          ContentUnavailableView("Focus Needs the Store", systemImage: "scope")
+        }
       }
     }
     .frame(minWidth: 940, minHeight: 520)
@@ -71,6 +81,10 @@ struct MainView: View {
       case .projects:
         projects.reload()
         projects.clearError()
+      case .focus:
+        timesheet.reload()
+        focus?.reload()
+        preferences.pull()
       }
     }
   }
