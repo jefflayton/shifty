@@ -119,7 +119,7 @@ private struct NewFocus: View {
         TextField("What are you focusing on?", text: $note)
           .textFieldStyle(.plain)
           .onSubmit(start)
-        ProjectPicker(tracking: tracking, chosen: $project, following: focus.runningProject)
+        FocusProjectPicker(tracking: tracking, chosen: $project, following: focus.runningProject)
       }
       if !focus.recent.isEmpty {
         HStack(spacing: 6) {
@@ -147,7 +147,7 @@ private struct NewFocus: View {
 }
 
 /// Which project the focus is on: the timer's, unless you pick another.
-private struct ProjectPicker: View {
+private struct FocusProjectPicker: View {
   let tracking: TrackingModel
   @Binding var chosen: UUID??
   /// The timer's project, used while nothing's picked.

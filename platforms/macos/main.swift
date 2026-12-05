@@ -32,7 +32,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   }
   lazy var settingsWindow = SettingsWindow(
     preferences: preferences, loginItem: loginItem, shift: store == nil ? nil : model)
-  lazy var tracking = store.map { store in
+  lazy var tracking: TrackingModel? = store.map { store in
     let tracking = TrackingModel(store: store)
     // Starting a timer ends a break in progress.
     tracking.didChange = { [weak self] in
@@ -43,7 +43,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     return tracking
   }
   /// What you mean to work on, apart from what the timer tracks.
-  lazy var focus = tracking.map { tracking in
+  lazy var focus: FocusModel? = tracking.map { tracking in
     let focus = FocusModel(store: tracking.store, tracking: tracking, preferences: preferences)
     focus.didChange = { [weak self] in
       if self?.mainWindow?.isVisible == true { self?.mainWindow?.reload() }
