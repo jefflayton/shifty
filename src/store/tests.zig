@@ -44,7 +44,7 @@ test "open - creates parent dirs, migrates once, keeps replica id" {
     var stmt = try b.db.prepare("PRAGMA user_version");
     defer stmt.deinit();
     try testing.expect(try stmt.step());
-    try testing.expectEqual(9, stmt.int(0));
+    try testing.expectEqual(10, stmt.int(0));
 }
 
 test "open - lunch alarms migration keeps existing rules" {
