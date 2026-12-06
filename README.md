@@ -346,8 +346,25 @@ count down, since a meeting can name a project without being for it, and it work
 behind other windows. **Not Now** or **Keep …** hold for the rest of the call; turn on **Log them
 without asking** to log every call at once, with **Undo**. When the call ends, so does the meeting,
 and what ran before picks up again (or the timer stops, if none ran), with **Undo** to keep the
-meeting going. While a call is on, where you work switches nothing. Both switches are on the
-Meetings page and in Settings → Auto-Switch.
+meeting going. Both switches are on the Meetings page and in Settings → Auto-Switch.
+
+#### Working through a meeting
+
+Once a meeting is logged, working somewhere linked to another project during the call offers, after
+the usual delay and countdown, to **work through** the meeting: that project gets the time from
+when you got there, and the meeting still shows as attended. Back on the meeting's project, or in
+Teams, it offers to pick the meeting up again. Choosing another project from the menu during the
+call does the same, and choosing the meeting's project goes back to it. When the call ends while
+you work over it, that work just goes on. The time is split, never doubled: each minute counts once,
+for the meeting or for the project you worked on during it. The Meetings page shows each meeting's
+whole span and what you worked on during it; on the timesheet that time has a layers icon.
+
+Some meetings need your attention. Tick **Focus Meeting** (in the menu bar while it runs, on the
+Meetings page, or right-click it on the timesheet) and nothing layers over it: turned on while you
+work over it, the meeting picks up again then. Later meetings with the same title, like a daily
+stand-up, are focus meetings too. To never work through meetings, turn off **Work through meetings
+that aren't focus meetings** on the Meetings page; then, as before, where you work switches nothing
+while a call is on.
 
 A meeting is named for the Calendar event going on when the call began (or starting within 15
 minutes, for joining early), preferring one with a Teams link and skipping all-day and declined

@@ -164,7 +164,8 @@ import Observation
   /// Sees whether there's something to ask, from what was last read.
   private func check(now: Date) {
     let running = tracking.running
-    let meeting = running?.isMeeting ?? false
+    // In a call, work over it included: the meeting hasn't ended yet.
+    let meeting = running?.callId != nil
     if wasMeeting && !meeting { meetingEnded = now }
     if meeting { meetingEnded = nil }
     wasMeeting = meeting

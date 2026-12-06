@@ -229,6 +229,14 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     didSet { defaults.set(meetingAutoLog, forKey: Self.meetingAutoLogKey) }
   }
 
+  /// Whether work on another project during a logged call goes over the
+  /// meeting as a layer: that project gets the time, and the meeting still
+  /// shows as attended. On by default; a focus meeting never layers. Kept
+  /// on this Mac.
+  var meetingLayers: Bool {
+    didSet { defaults.set(meetingLayers, forKey: Self.meetingLayersKey) }
+  }
+
   /// Whether a call is named for the Calendar event going on when it
   /// began, which also tells a call (no event) from a meeting. Off by
   /// default, since it needs Calendar access. Kept on this Mac.
@@ -288,6 +296,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   static let meetingSwitchKey = "autoSwitch.meetings"
   static let meetingAutoLogKey = "autoSwitch.meetings.auto"
   static let meetingCalendarKey = "autoSwitch.meetings.calendar"
+  static let meetingLayersKey = "autoSwitch.meetings.layers"
   static let followRexKey = "autoSwitch.rex"
   static let rexHostsKey = "autoSwitch.rexHosts"
   static let personalTrackingKey = "personal.tracking"
@@ -339,6 +348,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     meetingSwitch = defaults.object(forKey: Self.meetingSwitchKey) as? Bool ?? true
     meetingAutoLog = defaults.bool(forKey: Self.meetingAutoLogKey)
     meetingCalendar = defaults.bool(forKey: Self.meetingCalendarKey)
+    meetingLayers = defaults.object(forKey: Self.meetingLayersKey) as? Bool ?? true
     followRex = defaults.bool(forKey: Self.followRexKey)
     rexHosts = defaults.string(forKey: Self.rexHostsKey) ?? ""
     personalTracking = defaults.object(forKey: Self.personalTrackingKey) as? Bool ?? true

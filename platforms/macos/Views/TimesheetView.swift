@@ -603,7 +603,16 @@ struct EntryRow: View {
         if entry.isMeeting {
           Image(systemName: "video")
             .foregroundStyle(.secondary)
-            .help("A meeting: its note is its title")
+            .help(
+              entry.isFocusMeeting
+                ? "A focus meeting: its note is its title, and nothing layers over it"
+                : "A meeting: its note is its title")
+        } else if entry.isLayered {
+          Image(systemName: "square.3.layers.3d.down.right")
+            .foregroundStyle(.secondary)
+            .help(
+              "Worked on during \(model.meetingTitle(of: entry) ?? "a meeting"), which still counts as attended. This time counts here, once."
+            )
         }
 
         // The prompt shows where you're pointing, not on every row.
@@ -647,6 +656,12 @@ struct EntryRow: View {
       Button("Copy") { copy(model.text(of: .entry(entry.id), now: now)) }
       Button(entry.isMeeting ? "Not a Meeting" : "Mark as Meeting") {
         model.setMeeting(entry, !entry.isMeeting)
+      }
+      if entry.isMeeting {
+        Toggle(
+          "Focus Meeting",
+          isOn: Binding(
+            get: { entry.isFocusMeeting }, set: { model.setMeetingFocus(entry, $0) }))
       }
       Divider()
       Button("Delete", role: .destructive) { model.delete(entry) }

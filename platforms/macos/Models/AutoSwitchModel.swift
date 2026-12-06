@@ -15,7 +15,15 @@ import Observation
 /// than counting down, since a meeting can name a project without being
 /// for it, unless `Preferences.meetingAutoLog` logs it at once. When the
 /// call ends, so does the meeting, and what ran before picks up again,
-/// with Undo. While a call is on, where you work switches nothing.
+/// with Undo.
+///
+/// While a call you logged is on, where you work only moves the timer if
+/// you work through the meeting (`Preferences.meetingLayers`): somewhere
+/// linked to another project, once you've stayed a while, it offers to
+/// work there as a layer over the meeting and counts down. The meeting
+/// still shows as attended, and each minute counts once, for the project
+/// you worked on. Back in Teams, or on the meeting's own project, it offers
+/// to pick the meeting up again. A focus meeting never layers.
 @Observable final class AutoSwitchModel {
   /// What an offer is for.
   enum Kind: Equatable {
@@ -23,6 +31,12 @@ import Observation
     case place
     /// A call, to log as a meeting. It waits for you.
     case meeting
+    /// Another project during a call: it counts down, then works there as
+    /// a layer over the meeting.
+    case layer
+    /// Back in the call after working over it: it counts down, then the
+    /// meeting picks up again.
+    case rejoin
   }
 
   /// An offer to switch, or to start a timer: counting down to it, or
@@ -74,6 +88,11 @@ import Observation
     /// nothing if `stopped`.
     var ended: Bool = false
     var stopped: Bool = false
+    /// Work started over `meeting` as a layer, or (with `ended`) went on
+    /// after it.
+    var layered: Bool = false
+    /// `meeting` picked up again after work over it.
+    var rejoined: Bool = false
   }
 
   /// What a meeting is called when Teams' windows don't say.
@@ -148,6 +167,15 @@ import Observation
     var meeting: ShiftStore.Target
   }
   @ObservationIgnored private var beforeMeeting: Before?
+  /// During a call: a move to work over the meeting, or back to it.
+  private enum Move: Hashable {
+    case work(ShiftStore.Target)
+    case call
+  }
+  /// Where you've been during the call since it last matched the timer.
+  @ObservationIgnored private var layerCandidate: (move: Move, place: String, since: Date)?
+  /// Moves you kept the timer from during the call, until when.
+  @ObservationIgnored private var keptMoves: [Move: Date] = [:]
   /// Runs when `offer` or `switched` changes, to show or hide them.
   @ObservationIgnored var didChange: (() -> Void)?
   /// When you clocked in, if you're on shift and not on a break: when a
@@ -160,6 +188,10 @@ import Observation
   init(tracking: TrackingModel, preferences: Preferences) {
     self.tracking = tracking
     self.preferences = preferences
+    tracking.layersOn = { [weak self] in
+      guard let self else { return false }
+      return self.meeting != nil && self.preferences.meetingLayers
+    }
   }
 
   /// You're working at `place`, which is linked to `target`, or to nothing
@@ -172,10 +204,10 @@ import Observation
       set(offer: nil)
       return
     }
-    // A call's on: the meeting decides, not where you are.
+    // A call's on: the meeting decides, unless you work through it.
     guard meeting == nil else {
       candidate = nil
-      return
+      return observeInCall(target, place: place, now: now)
     }
     guard let target else { return }
     if target == tracking.runningTarget {
@@ -200,6 +232,79 @@ import Observation
         },
         place: candidate.place, arrived: candidate.since,
         deadline: now.addingTimeInterval(preferences.autoSwitchCountdown)))
+  }
+
+  /// Where you work during a call you logged (see the type's notes).
+  private func observeInCall(_ target: ShiftStore.Target?, place: String, now: Date) {
+    guard preferences.meetingLayers, let call = tracking.call, !call.isFocusMeeting,
+      let running = tracking.running, let project = call.projectId
+    else { return clearLayer() }
+    let move: Move
+    if Meetings.isTeams(seen?.app) || target?.project == project {
+      guard running.isLayered else { return clearLayer() }
+      move = .call
+    } else if let target {
+      guard running.isMeeting || target != tracking.runningTarget else { return clearLayer() }
+      move = .work(target)
+    } else {
+      // Somewhere nothing links: nothing changes.
+      return
+    }
+    if let until = keptMoves[move], until > now { return }
+    if layerCandidate?.move != move {
+      layerCandidate = (move, place, now)
+      dropLayerOffer()
+    }
+    guard offer == nil, let candidate = layerCandidate,
+      now.timeIntervalSince(candidate.since) >= preferences.autoSwitchDelay
+    else { return }
+    let title = call.note ?? Self.untitled
+    var to = ShiftStore.Target(project: project, workspace: call.workspaceId)
+    var name = title
+    var kind = Kind.rejoin
+    if case .work(let target) = move {
+      to = target
+      name = self.name(of: target)
+      kind = .layer
+    }
+    set(
+      offer: Offer(
+        target: to, name: name,
+        from: tracking.label(project: running.projectId, workspace: running.workspaceId)
+          ?? "No Project",
+        place: candidate.place, arrived: candidate.since,
+        deadline: now.addingTimeInterval(preferences.autoSwitchCountdown), kind: kind,
+        meeting: title))
+  }
+
+  /// Forgets where you've been during the call, and its offer.
+  private func clearLayer() {
+    layerCandidate = nil
+    dropLayerOffer()
+  }
+
+  private func dropLayerOffer() {
+    if offer?.kind == .layer || offer?.kind == .rejoin { set(offer: nil) }
+  }
+
+  /// Marks the meeting going on as one that needs your attention, or not.
+  /// Turned on while you work over it, the meeting picks up again now,
+  /// with Undo.
+  func setFocus(_ on: Bool, now: Date = Date()) {
+    tracking.reload(now: now)
+    guard let call = tracking.call else { return }
+    let layered = tracking.running?.isLayered == true
+    tracking.setFocus(call, on)
+    clearLayer()
+    guard on, layered, meeting != nil, let undo = tracking.rejoin(since: now, now: now) else {
+      return
+    }
+    self.undo = undo
+    let title = call.note ?? Self.untitled
+    set(
+      switched: Switched(
+        name: title, place: title, until: now.addingTimeInterval(Self.undoSeconds),
+        meeting: title, rejoined: true))
   }
 
   /// A Teams call is on (`seen`), or not (nil), having `ended` then if
@@ -228,6 +333,7 @@ import Observation
       tracking.retitleMeeting(title, now: now)
     }
     guard let meeting, tracking.running != nil || onShiftSince() != nil,
+      tracking.running?.isLayered != true,
       let target = seen.target ?? tracking.runningTarget,
       !(tracking.running?.isMeeting == true && tracking.runningTarget == target),
       !offeredForMeeting.contains(target)
@@ -254,6 +360,21 @@ import Observation
     let before = beforeMeeting
     beforeMeeting = nil
     if offer?.kind == .meeting { set(offer: nil) }
+    clearLayer()
+    keptMoves = [:]
+    // Working over the meeting: the work goes on, no longer over it.
+    if let running = tracking.running, running.isLayered {
+      let title = tracking.call?.note ?? meeting.title ?? Self.untitled
+      let name = tracking.label(project: running.projectId, workspace: running.workspaceId)
+        ?? "No Project"
+      guard let undo = tracking.leaveCall(at: end, now: now) else { return }
+      self.undo = undo
+      set(
+        switched: Switched(
+          name: name, place: title, until: now.addingTimeInterval(Self.undoSeconds),
+          meeting: title, ended: true, layered: true))
+      return
+    }
     guard let before, tracking.running?.isMeeting == true,
       tracking.runningTarget == before.meeting
     else { return }
@@ -290,6 +411,21 @@ import Observation
     guard let offer else { return }
     candidate = nil
     set(offer: nil)
+    if offer.kind == .layer || offer.kind == .rejoin {
+      layerCandidate = nil
+      let layer = offer.kind == .layer
+      let undo =
+        layer
+        ? tracking.layer(offer.target, since: offer.arrived, now: now)
+        : tracking.rejoin(since: offer.arrived, now: now)
+      guard let undo else { return }
+      self.undo = undo
+      set(
+        switched: Switched(
+          name: offer.name, place: offer.place, until: now.addingTimeInterval(Self.undoSeconds),
+          meeting: offer.meeting, layered: layer, rejoined: !layer))
+      return
+    }
     let undo: (() -> Void)?
     if offer.kind == .meeting {
       // What ran before the call, not a meeting logged for it already.
@@ -320,13 +456,20 @@ import Observation
   }
 
   /// Keeps the current project, and doesn't offer this one again for a
-  /// while: a place's, for `keepSeconds`; a meeting's, for the rest of the
-  /// call.
+  /// while: a place's, or a move during a call, for `keepSeconds`; a
+  /// meeting's, for the rest of the call.
   func keep(now: Date = Date()) {
     guard let offer else { return }
-    if offer.kind == .place {
+    switch offer.kind {
+    case .place:
       kept[offer.target] = now.addingTimeInterval(Self.keepSeconds)
       candidate = nil
+    case .layer, .rejoin:
+      keptMoves[offer.kind == .layer ? .work(offer.target) : .call] =
+        now.addingTimeInterval(Self.keepSeconds)
+      layerCandidate = nil
+    case .meeting:
+      break
     }
     set(offer: nil)
   }

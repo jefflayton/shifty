@@ -36,17 +36,8 @@ struct TrackingSection: View {
           .accessibilityLabel("Stop tracking")
         }
       }
-      if let running, running.isMeeting {
-        HStack(spacing: 6) {
-          Image(systemName: "video")
-            .foregroundStyle(.secondary)
-          Text("In a meeting: \(running.note ?? AutoSwitchModel.untitled)")
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-        }
-        .font(.caption)
-        .help("Logged as a meeting; it ends with the call, or when you stop or switch the timer")
+      if let running, running.isMeeting || running.isLayered {
+        MeetingLine(tracking: tracking, autoSwitch: autoSwitch, running: running)
       }
       if let autoSwitch, let here = autoSwitch.unlinked, let running,
         let name = tracking.label(project: running.projectId, workspace: running.workspaceId)
@@ -66,6 +57,46 @@ struct TrackingSection: View {
         .font(.caption)
       }
     }
+  }
+}
+
+/// The meeting going on: in it, or working over it as a layer, with
+/// whether it needs your attention.
+private struct MeetingLine: View {
+  let tracking: TrackingModel
+  let autoSwitch: AutoSwitchModel?
+  let running: ShiftStore.Entry
+
+  var body: some View {
+    let title = tracking.call?.note ?? running.note ?? AutoSwitchModel.untitled
+    let focus = tracking.call?.isFocusMeeting ?? running.isFocusMeeting
+    HStack(spacing: 6) {
+      Image(systemName: running.isLayered ? "square.3.layers.3d.down.right" : "video")
+        .foregroundStyle(.secondary)
+      Text(running.isLayered ? "During \(title)" : "In a meeting: \(title)")
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .help(
+          running.isLayered
+            ? "You're working through \(title): this project gets the time, and the meeting still counts as attended"
+            : "Logged as a meeting; it ends with the call, or when you stop or switch the timer")
+      Spacer(minLength: 8)
+      Toggle(
+        "Focus Meeting",
+        isOn: Binding(
+          get: { focus },
+          set: { on in
+            if let autoSwitch { autoSwitch.setFocus(on) } else { tracking.setFocus(running, on) }
+          })
+      )
+      .toggleStyle(.checkbox)
+      .help(
+        focus
+          ? "Needs your attention: work elsewhere doesn't layer over it. Meetings named \(title) stay this way."
+          : "Turn on if \(title) needs your attention, so work elsewhere doesn't layer over it. Meetings named \(title) keep it.")
+    }
+    .font(.caption)
   }
 }
 
