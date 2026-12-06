@@ -668,7 +668,7 @@ pub const Store = struct {
     /// a meeting; `Conflict` if it needs your attention (focus) and `e` is
     /// work.
     pub fn startInMeeting(self: *Store, e: NewEntry, meeting_id: Uuid, at: Stamp) Error!Uuid {
-        const focus = try self.oneInt(
+        const meeting_focus = try self.oneInt(
             \\SELECT focus FROM entries WHERE id = ? AND kind = 'meeting' AND deleted_ts IS NULL
         , .{blob(&meeting_id)}) orelse return error.NotFound;
         var layered = e;
@@ -682,7 +682,7 @@ pub const Store = struct {
             layered.note = first.note;
             return self.startEntry(layered, at);
         }
-        if (focus != 0) return error.Conflict;
+        if (meeting_focus != 0) return error.Conflict;
         return self.startEntry(layered, at);
     }
 
@@ -708,7 +708,7 @@ pub const Store = struct {
     /// can work through: the call's first entry and every entry that
     /// continues it, given any of them. Later meetings with its title take
     /// it on. `NotFound` unless `entry_id` is a meeting.
-    pub fn setMeetingFocus(self: *Store, entry_id: Uuid, focus: bool, now: i64) Error!void {
+    pub fn setMeetingFocus(self: *Store, entry_id: Uuid, on: bool, now: i64) Error!void {
         try self.begin();
         errdefer self.rollback();
         const first = try self.oneId(
@@ -718,7 +718,7 @@ pub const Store = struct {
         try self.db.exec(
             \\UPDATE entries SET focus = ?, updated_ts = ?
             \\WHERE kind = 'meeting' AND deleted_ts IS NULL AND (id = ?3 OR meeting_id = ?3)
-        , .{ @as(i64, @intFromBool(focus)), now, blob(&first) });
+        , .{ @as(i64, @intFromBool(on)), now, blob(&first) });
         try self.commit();
     }
 

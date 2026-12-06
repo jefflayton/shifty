@@ -804,8 +804,8 @@ export fn shifty_start_in_meeting(h: *Handle, project_id: ?*const Id, workspace_
 
 /// Marks a meeting (the whole call) as needing your attention, so nothing
 /// layers over it, or not. `not_found` unless it's a meeting.
-export fn shifty_set_meeting_focus(h: *Handle, entry_id: Id, focus: i32, now: i64) Result {
-    h.store.setMeetingFocus(id(entry_id), focus != 0, now) catch |e| return result(e);
+export fn shifty_set_meeting_focus(h: *Handle, entry_id: Id, on: i32, now: i64) Result {
+    h.store.setMeetingFocus(id(entry_id), on != 0, now) catch |e| return result(e);
     return .ok;
 }
 
