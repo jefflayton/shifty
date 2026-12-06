@@ -182,6 +182,37 @@ void shifty_free(char *ptr, size_t len);
 ShiftyResult shifty_week_goal_json(ShiftyStore *store, int64_t from, int64_t now, char **out,
                                    size_t *len);
 
+// ── Focus ───────────────────────────────────────────────────────────────────
+// What you mean to work on, a short note, set and ended by hand. Time on its
+// project is on focus; a stretch on other projects shorter than the detour
+// cutoff (the focus_detour_secs setting, 900 by default) is a detour, a longer
+// one is off focus; a meeting pauses it. `how` is 0 for done, 1 for switched.
+
+// Sets the focus, on `project_id` unless NULL; an open one ends now as
+// `end_previous`. SHIFTY_CONFLICT for an empty note.
+ShiftyResult shifty_start_focus(ShiftyStore *store, const char *note, const ShiftyId *project_id,
+                                int32_t end_previous, int64_t now, ShiftyId *out);
+// SHIFTY_NONE if no focus is set.
+ShiftyResult shifty_end_focus(ShiftyStore *store, int32_t how, int64_t now);
+// Note and project; how it ended too, for one that did, when `how` is 0 or 1.
+ShiftyResult shifty_edit_focus(ShiftyStore *store, ShiftyId focus_id, const char *note,
+                               const ShiftyId *project_id, int32_t how, int64_t now);
+ShiftyResult shifty_delete_focus(ShiftyStore *store, ShiftyId focus_id, int64_t now);
+// {"focus":{"id","note","project_id","in_ts","out_ts","outcome"},"stats":{
+// "focus_secs","on_secs","detours","detour_secs","drifts","off_secs",
+// "meetings","meeting_secs","away_since"}}: the focus, since it was set.
+// SHIFTY_NONE if none is set. Release with shifty_free.
+ShiftyResult shifty_current_focus_json(ShiftyStore *store, int64_t now, char **out, size_t *len);
+// {"detour_secs","focuses":[{"focus","stats"}],"day":{"stats","focuses","done",
+// "switched"}}: the focuses open during [from, to), counted within it.
+// Release with shifty_free.
+ShiftyResult shifty_focus_day_json(ShiftyStore *store, int64_t from, int64_t to, int64_t now,
+                                   char **out, size_t *len);
+// Up to `limit` focuses to go back to, newest first, one per note, leaving
+// out the open one and notes last ended as done. Release with shifty_free.
+ShiftyResult shifty_recent_focuses_json(ShiftyStore *store, size_t limit, char **out,
+                                        size_t *len);
+
 // Time recorded after the fact. NULL ids leave it unassigned; a workspace
 // implies its project.
 ShiftyResult shifty_add_entry(ShiftyStore *store, const ShiftyId *project_id,

@@ -202,10 +202,35 @@ you turn it on, and kept in the shared database (`weekly_goal_secs`), so `shifty
 and the app use the same goal. The app's weeks follow your Mac's calendar; the TUI and CLI's,
 the `week_start` setting.
 
+### Focus
+
+The timer tracks which project you're on; a focus says what you meant to work on. It's optional:
+with none set, nothing changes. In the popover's **Focus** section, type what you're focusing on
+and press Return. It goes on the timer's project unless you pick another from the dot beside the
+field (or **Any Project**, where everything you track counts). Recent focuses you didn't finish
+are a click away under the field.
+
+- **Detours**: time on another project shorter than the detour cutoff (15 minutes unless you
+  change it in Settings → General) is a detour, like a quick support ticket, and doesn't end the
+  focus. A longer stretch counts as off focus, and a banner at the top right asks whether you're
+  still on it: **Done** or **Switched** end the focus when you went away, **Still On It** keeps it.
+- **Meetings** pause the focus. Their time goes to the meeting's project and is counted apart,
+  and when one ends with the timer somewhere else, the banner offers **Back to It**, which tracks
+  the focus's project again.
+- **Ending it**: **Done** when you finish (a win), **Switched** when you move on before finishing.
+  Setting a new focus ends the old one as switched. A focus stays set across clock out until you
+  end it.
+- The popover shows today's line, like `4h 10m of 5h on focus · 2 detours · 1h in meetings · 1
+  done`, and the main window's **Focus** page (⌘5) shows each day's focuses, which you can rename,
+  re-mark, or delete from their right-click menu.
+
+The detour cutoff is shared with the CLI (`focus_detour_secs`); the banner's two questions can be
+turned off in Settings → General.
+
 ### Timesheet and projects
 
 **Open Timesheet…** in the popover (or the Dock icon while it's open) opens Shifty's window. Pick
-Timesheet, Meetings, Breaks, or Projects in its sidebar (⌘1 to ⌘4).
+Timesheet, Meetings, Breaks, Projects, or Focus in its sidebar (⌘1 to ⌘5).
 
 - **Timesheet**: a week of shifts and tracked time. The strip at the top shows each day's hours
   by project inside the time you were on shift; click a day to jump to it. A day's shift sits
@@ -236,6 +261,8 @@ Timesheet, Meetings, Breaks, or Projects in its sidebar (⌘1 to ⌘4).
   [one-off breaks](#one-off-breaks) still to come, then the lunch window, scheduled breaks, and the
   icon for other breaks. It shares the timesheet's week (⌘← and ⌘→). Without the shared database
   (Shifty as a calculator only) the settings are in Settings instead.
+- **Focus**: the week's [focuses](#focus) by day, with each day's time on focus, detours, and how
+  focuses ended.
 - **Projects**: grouped by [organization](#organizations-and-personal-projects). Add one with the toolbar's **+** (⌘N), or from an organization's menu, rename a project by editing its name, click
   its color to pick another, and delete it from the trash button, its right-click menu, or Delete. Deleting a project keeps its time, with no
   project. The link button (or right-click) links a repo, folder, app, or keyword to it for
@@ -428,6 +455,21 @@ start [<project>[/<workspace>]] -m <title>
                            Track a meeting until the next start
                            or stop
 meetings [<day>] [--last]  The week's meetings, by day
+focus                      What you're focusing on, and today's
+                           focus so far
+focus <note> [-p <project>[/<workspace>]]
+                           Set a focus: what you mean to work on.
+                           Time away under the detour cutoff is a
+                           detour; longer is off focus. Meetings
+                           pause it. Default project: the one
+                           you're tracking. A focus you had ends
+                           as switched
+focus done|switched        End the focus: you finished it, or
+                           moved on to something else
+focus drop                 Forget the focus, as if never set
+focus detour [<length>]    Show or set the detour cutoff
+                           (default 15m)
+focuses [<day>] [--last]   The week's focuses, by day
 stop                       Stop tracking
 log [--week] [--org <name>]
                            Time by project, today or the last 7
@@ -519,6 +561,12 @@ lists the week's breaks the way the Breaks page does, and the one-off breaks sti
 goal` shows the week against it, and `shifty goal off` turns it off. With a goal, `status` adds a
 line like `This week: 14h 30m of your 20h 00m goal, 5h 30m left; 1h 30m after today's clock out.`,
 and `sheet` lists the goal with the week's totals.
+
+`shifty focus fix the export bug` sets a [focus](#focus) on the project you're tracking (`-p` picks
+another; no quotes needed), `shifty focus` shows it and today's line (`Today: 2h 50m of 3h 00m on
+focus, 1 detour, 1h 00m in meetings.`), `shifty focus done` or `shifty focus switched` ends it, and
+`shifty focuses` lists the week's by day. `shifty focus detour 10m` changes the detour cutoff for
+the app too.
 
 Weeks start on Sunday unless the `week_start` setting is an ISO weekday (`1` for Monday). Days you
 don't work (the `work_days` setting) are hidden unless they have time on them.

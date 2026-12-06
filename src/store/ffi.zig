@@ -565,6 +565,86 @@ export fn shifty_week_goal_json(h: *Handle, from: i64, now: i64, out: *?[*]u8, l
     return .ok;
 }
 
+// ── Focus ───────────────────────────────────────────────────────────────────
+
+fn outcome(kind: i32) ?store.focus.Outcome {
+    return switch (kind) {
+        0 => .done,
+        1 => .switched,
+        else => null,
+    };
+}
+
+fn writeJson(value: anytype, out: *?[*]u8, len: *usize) Result {
+    const json = std.json.Stringify.valueAlloc(gpa, value, .{}) catch return .no_memory;
+    out.* = json.ptr;
+    len.* = json.len;
+    return .ok;
+}
+
+/// Sets the focus to `note`, on `project_id` if not null. An open focus
+/// ends now: as done when `end_previous` is 0, as switched when it's 1.
+/// `conflict` for an empty note.
+export fn shifty_start_focus(h: *Handle, note: [*:0]const u8, project_id: ?*const Id, end_previous: i32, now: i64, out: *Id) Result {
+    const new = h.store.startFocus(std.mem.span(note), optId(project_id), outcome(end_previous) orelse .switched, now) catch |e| return result(e);
+    out.* = .{ .bytes = new.bytes };
+    return .ok;
+}
+
+/// Ends the focus now: as done (0) or switched (1). `none` if none is set.
+export fn shifty_end_focus(h: *Handle, how: i32, now: i64) Result {
+    const ended = h.store.endFocus(outcome(how) orelse return .conflict, now) catch |e| return result(e);
+    return if (ended == null) .none else .ok;
+}
+
+/// Changes a focus's note and project; for one that ended, also how, when
+/// `how` is 0 (done) or 1 (switched). Any other `how` leaves it.
+export fn shifty_edit_focus(h: *Handle, focus_id: Id, note: [*:0]const u8, project_id: ?*const Id, how: i32, now: i64) Result {
+    h.store.editFocus(id(focus_id), std.mem.span(note), optId(project_id), outcome(how), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Deletes a focus, as if it was never set.
+export fn shifty_delete_focus(h: *Handle, focus_id: Id, now: i64) Result {
+    h.store.deleteFocus(id(focus_id), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Writes the focus, with what it adds up to since it was set, as UTF-8
+/// JSON {"focus","stats"} into a new buffer; release it with `shifty_free`.
+/// `none` if no focus is set.
+export fn shifty_current_focus_json(h: *Handle, now: i64, out: *?[*]u8, len: *usize) Result {
+    out.* = null;
+    len.* = 0;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const row = (h.store.currentFocusRow(arena.allocator(), now) catch |e| return result(e)) orelse return .none;
+    return writeJson(row, out, len);
+}
+
+/// Writes the focuses open during `[from, to)`, each with what it adds up
+/// to then, and the sum, as UTF-8 JSON {"detour_secs","focuses","day"}
+/// into a new buffer; release it with `shifty_free`.
+export fn shifty_focus_day_json(h: *Handle, from: i64, to: i64, now: i64, out: *?[*]u8, len: *usize) Result {
+    out.* = null;
+    len.* = 0;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const d = h.store.focusDay(arena.allocator(), from, to, now) catch |e| return result(e);
+    return writeJson(d, out, len);
+}
+
+/// Writes up to `limit` focuses to go back to, newest first, one per note,
+/// as a UTF-8 JSON array into a new buffer; release it with `shifty_free`.
+export fn shifty_recent_focuses_json(h: *Handle, limit: usize, out: *?[*]u8, len: *usize) Result {
+    out.* = null;
+    len.* = 0;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const list = h.store.recentFocuses(arena.allocator(), limit) catch |e| return result(e);
+    return writeJson(list, out, len);
+}
+
 pub export fn shifty_free(ptr: ?[*]u8, len: usize) void {
     if (ptr) |p| gpa.free(p[0..len]);
 }
@@ -1035,6 +1115,72 @@ test "C API - meetings" {
     try testing.expectEqual(2400, entries[1].out_ts.?);
     try testing.expectEqualStrings("meeting", entries[2].kind);
     try testing.expectEqualStrings("Planning", entries[2].note.?);
+}
+
+test "C API - focus" {
+    var h: ?*Handle = null;
+    try testing.expectEqual(Result.ok, shifty_store_open(":memory:", &h));
+    defer shifty_store_close(h);
+    const s = h.?;
+
+    var billing: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_create_project(s, "billing", null, null, null, 0, &billing));
+    var ops: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_create_project(s, "ops", null, null, null, 0, &ops));
+
+    var ptr: ?[*]u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(Result.none, shifty_current_focus_json(s, 0, &ptr, &len));
+    try testing.expectEqual(Result.none, shifty_end_focus(s, 0, 0));
+
+    var entry: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_start_entry(s, &billing, null, null, 0, &entry));
+    var f: Id = undefined;
+    try testing.expectEqual(Result.conflict, shifty_start_focus(s, "", &billing, 1, 0, &f));
+    try testing.expectEqual(Result.ok, shifty_start_focus(s, "billing export", &billing, 1, 0, &f));
+    try testing.expectEqual(Result.ok, shifty_start_entry(s, &ops, null, null, 3000, &entry));
+
+    {
+        try testing.expectEqual(Result.ok, shifty_current_focus_json(s, 3600, &ptr, &len));
+        defer shifty_free(ptr, len);
+        const Row = struct {
+            focus: struct { note: []const u8, outcome: ?[]const u8, out_ts: ?i64 },
+            stats: struct { on_secs: i64, off_secs: i64, away_since: ?i64 },
+        };
+        const parsed = try std.json.parseFromSlice(Row, testing.allocator, ptr.?[0..len], .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testing.expectEqualStrings("billing export", parsed.value.focus.note);
+        try testing.expectEqual(null, parsed.value.focus.outcome);
+        try testing.expectEqual(3000, parsed.value.stats.on_secs);
+        try testing.expectEqual(3000, parsed.value.stats.away_since.?);
+    }
+
+    try testing.expectEqual(Result.ok, shifty_end_focus(s, 0, 4000));
+    try testing.expectEqual(Result.ok, shifty_edit_focus(s, f, "billing export v2", null, 1, 4001));
+    {
+        try testing.expectEqual(Result.ok, shifty_focus_day_json(s, 0, 86400, 5000, &ptr, &len));
+        defer shifty_free(ptr, len);
+        const Day = struct {
+            detour_secs: i64,
+            focuses: []const struct { focus: struct { note: []const u8, outcome: ?[]const u8 } },
+            day: struct { focuses: u32, done: u32, switched: u32, stats: struct { on_secs: i64 } },
+        };
+        const parsed = try std.json.parseFromSlice(Day, testing.allocator, ptr.?[0..len], .{ .ignore_unknown_fields = true });
+        defer parsed.deinit();
+        try testing.expectEqual(900, parsed.value.detour_secs);
+        try testing.expectEqual(1, parsed.value.focuses.len);
+        try testing.expectEqualStrings("switched", parsed.value.focuses[0].focus.outcome.?);
+        try testing.expectEqual(1, parsed.value.day.switched);
+        // No project now: all of it was on focus.
+        try testing.expectEqual(4000, parsed.value.day.stats.on_secs);
+    }
+    {
+        try testing.expectEqual(Result.ok, shifty_recent_focuses_json(s, 3, &ptr, &len));
+        defer shifty_free(ptr, len);
+        try testing.expect(std.mem.indexOf(u8, ptr.?[0..len], "billing export v2") != null);
+    }
+    try testing.expectEqual(Result.ok, shifty_delete_focus(s, f, 6000));
+    try testing.expectEqual(Result.not_found, shifty_delete_focus(s, f, 6001));
 }
 
 test "C API - work over a meeting, and focus" {

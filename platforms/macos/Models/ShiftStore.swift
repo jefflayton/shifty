@@ -783,6 +783,143 @@ final class ShiftStore {
     return String(decoding: UnsafeRawBufferPointer(start: ptr, count: len), as: UTF8.self)
   }
 
+  // MARK: Focus
+
+  /// What you mean to work on, apart from what the timer tracks. Set by
+  /// hand, here or with `shifty focus`; nothing is forced.
+  struct Focus: Decodable, Equatable, Identifiable {
+    enum Outcome: String, Decodable, CaseIterable {
+      /// You finished it.
+      case done
+      /// You moved on to something else.
+      case switched
+    }
+
+    var id: UUID
+    var note: String
+    /// Time on this project is on focus; nil counts every project.
+    var projectId: UUID?
+    var inTs: Int64
+    var outTs: Int64?
+    var outcome: Outcome?
+
+    var start: Date { date(inTs) }
+    /// nil while it's the focus.
+    var end: Date? { outTs.map(date) }
+  }
+
+  /// What tracked time adds up to while focused. A stretch on other
+  /// projects under the detour cutoff is a detour; a longer one is off
+  /// focus. A meeting pauses the focus: it's counted apart.
+  struct FocusStats: Decodable, Equatable {
+    var focusSecs: Int64 = 0
+    var onSecs: Int64 = 0
+    var detours: Int = 0
+    var detourSecs: Int64 = 0
+    var drifts: Int = 0
+    var offSecs: Int64 = 0
+    var meetings: Int = 0
+    var meetingSecs: Int64 = 0
+    /// When the stretch away that runs now began, if it does.
+    var awaySince: Int64? = nil
+
+    var awayStart: Date? { awaySince.map(date) }
+  }
+
+  struct FocusRow: Decodable, Equatable, Identifiable {
+    var focus: Focus
+    var stats: FocusStats
+
+    var id: UUID { focus.id }
+  }
+
+  /// A day's focus: each focus open that day, counted within it, and the
+  /// sum.
+  struct FocusDay: Decodable, Equatable {
+    struct Sum: Decodable, Equatable {
+      var stats = FocusStats()
+      var focuses = 0
+      var done = 0
+      var switched = 0
+    }
+
+    var detourSecs: Int64 = 0
+    var focuses: [FocusRow] = []
+    var day = Sum()
+  }
+
+  /// Sets the focus. One you had ends now as `endPrevious`.
+  @discardableResult
+  func startFocus(
+    note: String, project: UUID?, endPrevious: Focus.Outcome = .switched, now: Date = Date()
+  ) throws -> UUID {
+    var out = ShiftyId()
+    try withIds(project, nil) { p, _ in
+      try check(shifty_start_focus(handle, note, p, Self.code(endPrevious), ts(now), &out))
+    }
+    return UUID(out)
+  }
+
+  /// Ends the focus at `at`, as `outcome`. Returns whether there was one.
+  @discardableResult
+  func endFocus(_ outcome: Focus.Outcome, at: Date = Date()) throws -> Bool {
+    let result = shifty_end_focus(handle, Self.code(outcome), ts(at))
+    if result == SHIFTY_NONE { return false }
+    try check(result)
+    return true
+  }
+
+  /// Changes a focus's note and project and, for one that ended, how
+  /// (nil keeps it).
+  func editFocus(
+    _ id: UUID, note: String, project: UUID?, outcome: Focus.Outcome? = nil, now: Date = Date()
+  ) throws {
+    try withIds(project, nil) { p, _ in
+      try check(
+        shifty_edit_focus(
+          handle, ShiftyId(id), note, p, outcome.map(Self.code) ?? -1, ts(now)))
+    }
+  }
+
+  /// Forgets a focus, as if it was never set.
+  func deleteFocus(_ id: UUID, now: Date = Date()) throws {
+    try check(shifty_delete_focus(handle, ShiftyId(id), ts(now)))
+  }
+
+  /// The focus, if one is set, and what it adds up to so far.
+  func currentFocus(now: Date = Date()) throws -> FocusRow? {
+    var ptr: UnsafeMutablePointer<CChar>?
+    var len = 0
+    let result = shifty_current_focus_json(handle, ts(now), &ptr, &len)
+    if result == SHIFTY_NONE { return nil }
+    try check(result)
+    defer { shifty_free(ptr, len) }
+    guard let ptr else { return nil }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    return try decoder.decode(FocusRow.self, from: Data(bytes: ptr, count: len))
+  }
+
+  /// The focuses open during `range`, each counted within it, and the sum.
+  func focusDay(_ range: DateInterval, now: Date = Date()) throws -> FocusDay {
+    try json(FocusDay()) {
+      shifty_focus_day_json(handle, ts(range.start), ts(range.end), ts(now), $0, $1)
+    }
+  }
+
+  /// Focuses to go back to, newest first, one per note, leaving out the
+  /// one set now and ones you finished.
+  func recentFocuses(limit: Int = 3) throws -> [Focus] {
+    try json([Focus]()) { shifty_recent_focuses_json(handle, max(0, limit), $0, $1) }
+  }
+
+  private static func code(_ outcome: Focus.Outcome) -> Int32 {
+    switch outcome {
+    case .done: 0
+    case .switched: 1
+    }
+  }
+
   private func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
     guard let s else { return body(nil) }
     return s.withCString(body)

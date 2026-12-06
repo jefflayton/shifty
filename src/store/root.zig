@@ -15,6 +15,7 @@ const Stamp = core.local.Stamp;
 pub const sqlite = @import("sqlite.zig");
 pub const report = @import("report.zig");
 pub const sheet = @import("sheet.zig");
+pub const focus = @import("focus.zig");
 pub const ffi = @import("ffi.zig");
 const Blob = sqlite.Blob;
 
@@ -270,7 +271,8 @@ const migrations = [_][:0]const u8{
     @embedFile("migrations/0007_meetings.sql"),
     @embedFile("migrations/0008_break_days.sql"),
     @embedFile("migrations/0009_organizations.sql"),
-    @embedFile("migrations/0010_meeting_layers.sql"),
+    @embedFile("migrations/0010_focus.sql"),
+    @embedFile("migrations/0011_meeting_layers.sql"),
 };
 
 pub const Store = struct {
@@ -1654,6 +1656,155 @@ pub const Store = struct {
         , .{ key, v, now }) else try self.db.exec("DELETE FROM settings WHERE key = ?", .{key});
     }
 
+    // ── Focus ─────────────────────────────────────────────────────────────
+
+    /// Sets the focus: `note` (trimmed; `Conflict` if empty), on
+    /// `project_id` if given. An open focus ends now as `end_previous`.
+    pub fn startFocus(self: *Store, note: []const u8, project_id: ?Uuid, end_previous: focus.Outcome, now: i64) Error!Uuid {
+        const text = std.mem.trim(u8, note, " \t\r\n");
+        if (text.len == 0) return error.Conflict;
+        try self.begin();
+        errdefer self.rollback();
+        _ = try self.closeFocus(end_previous, now);
+        const new: Uuid = .v7(self.io);
+        try self.db.exec(
+            \\INSERT INTO focuses (id, note, project_id, in_ts, created_ts, updated_ts)
+            \\VALUES (?, ?, ?, ?, ?4, ?4)
+        , .{ blob(&new), text, optBlob(&project_id), now });
+        try self.commit();
+        return new;
+    }
+
+    /// Ends the focus now, as `outcome`. Returns its id, or null if there
+    /// was none.
+    pub fn endFocus(self: *Store, outcome: focus.Outcome, now: i64) Error!?Uuid {
+        try self.begin();
+        errdefer self.rollback();
+        const ended = try self.closeFocus(outcome, now);
+        try self.commit();
+        return ended;
+    }
+
+    fn closeFocus(self: *Store, outcome: focus.Outcome, now: i64) Error!?Uuid {
+        const open_id = try self.oneId(
+            \\SELECT id FROM focuses WHERE out_ts IS NULL AND deleted_ts IS NULL
+        , .{}) orelse return null;
+        // A clock that went back ends it where it began.
+        try self.db.exec(
+            \\UPDATE focuses SET out_ts = max(in_ts, ?), outcome = ?, updated_ts = ?1 WHERE id = ?
+        , .{ now, @tagName(outcome), blob(&open_id) });
+        return open_id;
+    }
+
+    /// The focus, if one is set. Allocated in `arena`.
+    pub fn currentFocus(self: *Store, arena: Allocator) Error!?focus.Focus {
+        const rows = try self.queryFocuses(arena,
+            \\WHERE out_ts IS NULL AND deleted_ts IS NULL
+        , .{});
+        return if (rows.len == 0) null else rows[0];
+    }
+
+    /// Focuses open at some point in `[from, to)`, oldest first. Allocated
+    /// in `arena`.
+    pub fn focusesBetween(self: *Store, arena: Allocator, from: i64, to: i64) Error![]focus.Focus {
+        return self.queryFocuses(arena,
+            \\WHERE deleted_ts IS NULL AND in_ts < ? AND (out_ts IS NULL OR out_ts > ?)
+            \\ORDER BY in_ts, rowid
+        , .{ to, from });
+    }
+
+    /// The last focuses set, newest first, one per note (ignoring case),
+    /// leaving out a note whose last focus was done: what you might go
+    /// back to. Allocated in `arena`.
+    pub fn recentFocuses(self: *Store, arena: Allocator, limit: usize) Error![]focus.Focus {
+        const rows = try self.queryFocuses(arena,
+            \\WHERE deleted_ts IS NULL ORDER BY in_ts DESC, rowid DESC LIMIT 100
+        , .{});
+        var out: std.ArrayList(focus.Focus) = .empty;
+        var seen: std.ArrayList([]const u8) = .empty;
+        outer: for (rows) |f| {
+            for (seen.items) |n| if (std.ascii.eqlIgnoreCase(n, f.note)) continue :outer;
+            try seen.append(arena, f.note);
+            if (f.out_ts == null or f.outcome == .done) continue;
+            try out.append(arena, f);
+            if (out.items.len == limit) break;
+        }
+        return out.items;
+    }
+
+    /// Changes a focus's note and project, and, for one that ended, how.
+    pub fn editFocus(self: *Store, focus_id: Uuid, note: []const u8, project_id: ?Uuid, outcome: ?focus.Outcome, now: i64) Error!void {
+        const text = std.mem.trim(u8, note, " \t\r\n");
+        if (text.len == 0) return error.Conflict;
+        try self.begin();
+        errdefer self.rollback();
+        try self.db.exec(
+            \\UPDATE focuses SET note = ?, project_id = ?,
+            \\    outcome = CASE WHEN out_ts IS NULL THEN NULL ELSE coalesce(?, outcome) END,
+            \\    updated_ts = ?
+            \\WHERE id = ? AND deleted_ts IS NULL
+        , .{ text, optBlob(&project_id), if (outcome) |o| @tagName(o) else null, now, blob(&focus_id) });
+        if (self.db.changes() == 0) return error.NotFound;
+        try self.commit();
+    }
+
+    /// Deletes a focus, as if it was never set.
+    pub fn deleteFocus(self: *Store, focus_id: Uuid, now: i64) Error!void {
+        try self.db.exec(
+            \\UPDATE focuses SET deleted_ts = ?, updated_ts = ?1 WHERE id = ? AND deleted_ts IS NULL
+        , .{ now, blob(&focus_id) });
+        if (self.db.changes() == 0) return error.NotFound;
+    }
+
+    /// The detour cutoff: the shared setting, or the default.
+    pub fn detourSecs(self: *Store, arena: Allocator) Error!i64 {
+        const text = try self.setting(arena, focus.detour_setting) orelse return focus.default_detour_secs;
+        return focus.parseDetour(text) orelse focus.default_detour_secs;
+    }
+
+    /// The focus over `[from, to)`: each focus open then, and the day's
+    /// sum. Allocated in `arena`.
+    pub fn focusDay(self: *Store, arena: Allocator, from: i64, to: i64, now: i64) Error!FocusDay {
+        const focuses = try self.focusesBetween(arena, from, to);
+        if (focuses.len == 0) return .{ .detour_secs = try self.detourSecs(arena), .focuses = &.{}, .day = .{} };
+        var first = focuses[0].in_ts;
+        for (focuses) |f| first = @min(first, f.in_ts);
+        const entries = try self.entriesBetween(arena, @max(first, from), @min(to, now));
+        const cutoff = try self.detourSecs(arena);
+        const rows = try arena.alloc(FocusRow, focuses.len);
+        for (focuses, rows) |f, *r| r.* = .{ .focus = f, .stats = focus.stats(f, entries, cutoff, from, to, now) };
+        return .{ .detour_secs = cutoff, .focuses = rows, .day = focus.day(focuses, entries, cutoff, from, to, now) };
+    }
+
+    /// The focus, if one is set, with everything since it was. Allocated
+    /// in `arena`.
+    pub fn currentFocusRow(self: *Store, arena: Allocator, now: i64) Error!?FocusRow {
+        const f = try self.currentFocus(arena) orelse return null;
+        const entries = try self.entriesBetween(arena, f.in_ts, @max(now, f.in_ts + 1));
+        return .{ .focus = f, .stats = focus.stats(f, entries, try self.detourSecs(arena), f.in_ts, std.math.maxInt(i64), now) };
+    }
+
+    fn queryFocuses(self: *Store, arena: Allocator, comptime where: []const u8, values: anytype) Error![]focus.Focus {
+        var stmt = try self.db.prepare(
+            \\SELECT id, note, project_id, in_ts, out_ts, outcome FROM focuses
+        ++ "\n" ++ where);
+        defer stmt.deinit();
+        try stmt.bindAll(values);
+        var out: std.ArrayList(focus.Focus) = .empty;
+        while (try stmt.step()) {
+            const outcome: ?focus.Outcome = if (stmt.isNull(5)) null else std.meta.stringToEnum(focus.Outcome, stmt.bytes(5)) orelse return error.Corrupt;
+            try out.append(arena, .{
+                .id = try id(stmt, 0),
+                .note = try stmt.text(arena, 1),
+                .project_id = try optId(stmt, 2),
+                .in_ts = stmt.int(3),
+                .out_ts = stmt.optInt(4),
+                .outcome = outcome,
+            });
+        }
+        return out.items;
+    }
+
     // ── Links to other tools ──────────────────────────────────────────────
 
     /// Points another tool's id (e.g. Situ's `project_id`) at a project. An
@@ -1748,6 +1899,19 @@ pub const Store = struct {
     }
 };
 
+/// A focus and what it adds up to.
+pub const FocusRow = struct {
+    focus: focus.Focus,
+    stats: focus.Stats,
+};
+
+/// A day's focuses, each with what it adds up to that day, and the sum.
+pub const FocusDay = struct {
+    detour_secs: i64,
+    focuses: []const FocusRow,
+    day: focus.Day,
+};
+
 /// Another tool's id pointed at a project (see `Store.link`).
 pub const Link = struct {
     provider: []const u8,
@@ -1806,5 +1970,6 @@ test {
     _ = @import("ffi.zig");
     _ = @import("report.zig");
     _ = @import("sheet.zig");
+    _ = @import("focus.zig");
     _ = @import("tests.zig");
 }

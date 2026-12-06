@@ -2486,5 +2486,111 @@ do {
     "clocking out stops them")
 }
 
+// MARK: Focus
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let web = try! store.createProject(name: "web")
+  let api = try! store.createProject(name: "api")
+
+  check(try! store.currentFocus(now: at(8)) == nil, "no focus to start with")
+  try! store.startFocus(note: "  Ship it ", project: web, now: at(9))
+  _ = try! store.addEntry(project: web, workspace: nil, start: at(9), end: at(10))
+  _ = try! store.addEntry(project: api, workspace: nil, start: at(10), end: at(10, 10))
+  _ = try! store.addEntry(project: web, workspace: nil, start: at(10, 10), end: at(11))
+  _ = try! store.addMeeting(
+    project: api, workspace: nil, start: at(11), end: at(11, 30), title: "Planning")
+  try! store.startEntry(project: api, workspace: nil, now: at(11, 30))
+
+  let row = try! store.currentFocus(now: at(12))!
+  expectEqual(row.focus.note, "Ship it", "the note is trimmed")
+  expectEqual(row.focus.projectId, web)
+  expectEqual(row.stats.onSecs, 110 * 60, "on focus")
+  expectEqual(row.stats.detours, 1, "ten minutes away is a detour")
+  expectEqual(row.stats.meetingSecs, 30 * 60, "the meeting is counted apart")
+  expectEqual(row.stats.awayStart, at(11, 30), "away since the meeting ended")
+
+  // Asking.
+  let api30 = ShiftStore.Entry(
+    id: UUID(), projectId: api, workspaceId: nil, inTs: Int64(at(11, 30).timeIntervalSince1970),
+    outTs: nil, source: "cli", note: nil)
+  func ask(
+    _ running: ShiftStore.Entry?, ended: Date? = nil, kept: Date? = nil, nudge: Bool = true,
+    now: Date
+  ) -> FocusModel.Prompt? {
+    FocusModel.prompt(
+      row, running: running, meetingEnded: ended, keptSince: kept, cutoff: 15 * 60, nudge: nudge,
+      backAfterMeeting: true, now: now)
+  }
+  expectEqual(ask(api30, now: at(11, 40)), nil, "not away long enough to ask")
+  expectEqual(ask(api30, now: at(12))?.kind, .drifted, "away longer than a detour")
+  expectEqual(ask(api30, now: at(12))?.since, at(11, 30))
+  expectEqual(ask(api30, kept: at(11, 30), now: at(12)), nil, "kept: not asked again")
+  expectEqual(ask(api30, nudge: false, now: at(12)), nil, "asking can be turned off")
+  expectEqual(ask(api30, ended: at(11, 30), now: at(11, 31))?.kind, .afterMeeting, "after a meeting")
+  var onWeb = api30
+  onWeb.projectId = web
+  expectEqual(ask(onWeb, ended: at(11, 30), now: at(11, 31)), nil, "already back on it")
+  expectEqual(ask(nil, now: at(12)), nil, "nothing to ask about with nothing away")
+
+  // The model.
+  let prefs = Preferences(defaults: testDefaults(), store: store)
+  expectEqual(prefs.focusDetour, 15 * 60, "default detour cutoff")
+  let tracking = TrackingModel(store: store)
+  tracking.reload(now: at(12))
+  let focus = FocusModel(store: store, tracking: tracking, preferences: prefs, calendar: cal)
+  var asked = 0
+  focus.promptChanged = { asked += 1 }
+  focus.reload(now: at(12))
+  expectEqual(focus.current?.focus.note, "Ship it")
+  expectEqual(focus.prompt?.kind, .drifted, "asks once away long enough")
+  expectEqual(asked, 1)
+  focus.keep()
+  focus.tick(now: at(12, 1))
+  expectEqual(focus.prompt, nil, "kept")
+
+  focus.set("Write docs", now: at(12, 5))
+  expectEqual(focus.current?.focus.note, "Write docs", "a new focus")
+  expectEqual(focus.current?.focus.projectId, api, "on the timer's project")
+  expectEqual(focus.recent.map(\.note), ["Ship it"], "the old one, to go back to")
+  expectEqual(focus.today.day.switched, 1, "the old one ended as switched")
+
+  focus.end(.done, now: at(12, 30))
+  check(!focus.isSet, "ended")
+  expectEqual(focus.today.day.done, 1, "done counts")
+  expectEqual(focus.recent.map(\.note), ["Ship it"], "a finished focus isn't offered again")
+
+  focus.resume(focus.recent[0], now: at(13))
+  expectEqual(focus.current?.focus.projectId, web, "resumed on its own project")
+  focus.discard(now: at(13, 1))
+  check(!focus.isSet, "forgotten")
+
+  // The detour setting, shared with the CLI.
+  prefs.focusDetour = 20 * 60
+  expectEqual(try! store.setting(Preferences.focusDetourSetting), "1200")
+  try! store.setSetting(Preferences.focusDetourSetting, "600")
+  prefs.pull()
+  expectEqual(prefs.focusDetour, 10 * 60, "picked up from the CLI")
+  expectEqual(Preferences.detour(from: "30"), nil, "under a minute")
+  expectEqual(Preferences.detour(from: "99999"), 2 * 60 * 60, "at most two hours")
+
+  // Working over a meeting isn't the meeting ending: the offer to go back
+  // waits for the call to end.
+  tracking.choose(project: web, workspace: nil, now: at(14))
+  focus.set("Fix login", project: web, now: at(14))
+  _ = tracking.startMeeting(.init(project: web), title: "All hands", since: at(14, 10), now: at(14, 10))
+  focus.reload(now: at(14, 11))
+  tracking.layersOn = { true }
+  tracking.choose(project: api, workspace: nil, now: at(14, 20))
+  check(tracking.running?.isLayered == true, "working over the meeting")
+  focus.reload(now: at(14, 21))
+  expectEqual(focus.prompt, nil, "the meeting hasn't ended")
+  _ = tracking.leaveCall(at: at(14, 30), now: at(14, 30))
+  focus.reload(now: at(14, 31))
+  expectEqual(focus.prompt?.kind, .afterMeeting, "the call ended, off the focus")
+}
+
 print("\(count - failures)/\(count) checks passed")
 exit(failures == 0 ? 0 : 1)

@@ -44,7 +44,7 @@ test "open - creates parent dirs, migrates once, keeps replica id" {
     var stmt = try b.db.prepare("PRAGMA user_version");
     defer stmt.deinit();
     try testing.expect(try stmt.step());
-    try testing.expectEqual(10, stmt.int(0));
+    try testing.expectEqual(11, stmt.int(0));
 }
 
 test "open - lunch alarms migration keeps existing rules" {
@@ -1468,6 +1468,99 @@ test "organizations - create, edit, move a project, delete" {
     try s.deleteOrganization(work, personal, 15);
     try testing.expect((try s.defaultOrganization()).?.eql(personal));
     for (try s.projects(a)) |p| try testing.expect(p.organization_id.?.eql(personal));
+}
+
+test "focus - set, switch, end, list, and a day's sum" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+    const ops = try s.createProject(.{ .name = "Ops" }, 0);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    try testing.expectError(error.Conflict, s.startFocus("  ", billing, .switched, 0));
+
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
+    const first = try s.startFocus("  billing export ", billing, .switched, 0);
+    try testing.expectEqualStrings("billing export", (try s.currentFocus(a)).?.note);
+
+    // A 10m detour, then back.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(50 * m));
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(60 * m));
+    const row = (try s.currentFocusRow(a, 90 * m)).?;
+    try testing.expectEqual(80 * m, row.stats.on_secs);
+    try testing.expectEqual(1, row.stats.detours);
+    try testing.expectEqual(null, row.stats.away_since);
+
+    // Away for a while, now.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(90 * m));
+    try testing.expectEqual(90 * m, (try s.currentFocusRow(a, 120 * m)).?.stats.away_since.?);
+
+    // Setting another ends the first as switched.
+    const second = try s.startFocus("ops runbook", ops, .switched, 120 * m);
+    const ended = (try s.focusesBetween(a, 0, 200 * m));
+    try testing.expectEqual(2, ended.len);
+    try testing.expect(ended[0].id.eql(first));
+    try testing.expectEqual(store.focus.Outcome.switched, ended[0].outcome.?);
+    try testing.expectEqual(120 * m, ended[0].out_ts.?);
+
+    try testing.expect((try s.endFocus(.done, 150 * m)).?.eql(second));
+    try testing.expectEqual(null, try s.endFocus(.done, 151 * m));
+
+    const d = try s.focusDay(a, 0, 24 * 60 * m, 160 * m);
+    try testing.expectEqual(store.focus.default_detour_secs, d.detour_secs);
+    try testing.expectEqual(2, d.focuses.len);
+    try testing.expectEqual(1, d.day.done);
+    try testing.expectEqual(1, d.day.switched);
+    // 110m on billing (less the detour) and 30m on ops for the runbook.
+    try testing.expectEqual(80 * m + 30 * m, d.day.stats.on_secs);
+    try testing.expectEqual(30 * m, d.day.stats.off_secs);
+
+    // A longer cutoff makes the half hour away a detour.
+    try s.setSetting(store.focus.detour_setting, "3600", 0);
+    try testing.expectEqual(3600, try s.detourSecs(a));
+    const d2 = try s.focusDay(a, 0, 24 * 60 * m, 160 * m);
+    try testing.expectEqual(2, d2.day.stats.detours);
+    try testing.expectEqual(0, d2.day.stats.off_secs);
+}
+
+test "focus - recent, edit, and delete" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+
+    const p = try s.createProject(.{ .name = "Billing" }, 0);
+    _ = try s.startFocus("billing export", p, .switched, 10);
+    _ = try s.startFocus("Write tests", null, .switched, 20);
+    _ = try s.startFocus("release notes", null, .switched, 30);
+    _ = try s.endFocus(.done, 40);
+    _ = try s.startFocus("Billing Export", p, .switched, 50);
+
+    // The open one, and the done one, aren't offered; one per note.
+    const recent = try s.recentFocuses(a, 5);
+    try testing.expectEqual(1, recent.len);
+    try testing.expectEqualStrings("Write tests", recent[0].note);
+
+    const current = (try s.currentFocus(a)).?;
+    try s.editFocus(current.id, "billing export v2", null, .done, 60);
+    const edited = (try s.currentFocus(a)).?;
+    try testing.expectEqualStrings("billing export v2", edited.note);
+    try testing.expectEqual(null, edited.project_id);
+    // Still open: an outcome only goes on one that ended.
+    try testing.expectEqual(null, edited.outcome);
+
+    try s.editFocus(recent[0].id, "Write tests", null, .done, 60);
+    try testing.expectEqual(store.focus.Outcome.done, (try s.focusesBetween(a, 20, 21))[0].outcome.?);
+
+    try s.deleteFocus(current.id, 70);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    try testing.expectError(error.NotFound, s.deleteFocus(current.id, 71));
+    try testing.expectError(error.NotFound, s.editFocus(current.id, "x", null, null, 72));
 }
 
 test "meetings - work layers over a meeting, counted once" {
