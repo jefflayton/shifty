@@ -198,6 +198,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // A planned break, like a class, stops the timer when it begins.
     if model.isClockedIn {
       tracking?.stopForBreaks(model.anchoredBreaks())
+      // And ends the focus, timer or not.
+      focus?.endForBreaks(model.anchoredBreaks())
     } else {
       // Off the clock, a new day starts without yesterday's breaks.
       model.rollOverIfStale()

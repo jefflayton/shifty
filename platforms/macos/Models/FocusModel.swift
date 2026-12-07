@@ -93,6 +93,16 @@ import Observation
     }
   }
 
+  /// Ends the focus where a break began after it was set, as switched,
+  /// like Start Break does. `breaks` are the shift's, on the clock. Only
+  /// writes when there's one to end.
+  func endForBreaks(_ breaks: [(start: Date, end: Date)], now: Date = Date()) {
+    guard let current,
+      breaks.contains(where: { $0.start > current.focus.start && $0.start <= now })
+    else { return }
+    write(now) { try store.stopForBreaks(now: now) }
+  }
+
   /// Sets the focus to `note`, on `project`; nil for the running timer's.
   /// One you had ends as switched.
   func set(_ note: String, project: UUID?? = nil, now: Date = Date()) {

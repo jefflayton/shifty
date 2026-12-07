@@ -1202,12 +1202,13 @@ pub const Store = struct {
     /// Stops the running entry where a planned break on the open shift
     /// began, if one began after the entry started and by `now`: a class at
     /// 11 isn't project time, even if nobody stopped the timer. An entry
-    /// started during the break is work anyway and keeps running. Returns
-    /// the entry stopped, if any.
+    /// started during the break is work anyway and keeps running. The focus
+    /// ends there the same way. Returns the entry stopped, if any.
     pub fn stopForBreaks(self: *Store, arena: Allocator, now: i64) Error!?Uuid {
         try self.begin();
         errdefer self.rollback();
         const stopped = try self.stopRunningForBreaks(arena, now);
+        _ = try self.endFocusForBreaks(arena, now);
         try self.commit();
         return stopped;
     }
@@ -1234,6 +1235,7 @@ pub const Store = struct {
         try self.begin();
         errdefer self.rollback();
         _ = try self.stopRunningForBreaks(arena, now);
+        _ = try self.endFocusForBreaks(arena, now);
 
         try self.db.exec(
             \\UPDATE breaks SET deleted_ts = ?1, updated_ts = ?1
@@ -1291,6 +1293,7 @@ pub const Store = struct {
             \\SELECT id FROM shifts WHERE out_ts IS NULL AND deleted_ts IS NULL
         , .{}) orelse return error.NotFound;
         _ = try self.closeRunning(now);
+        _ = try self.closeFocusForBreak(now, now);
 
         const new: Uuid = .v7(self.io);
         try self.db.exec(
@@ -1350,7 +1353,10 @@ pub const Store = struct {
         if (try self.oneId("SELECT shift_id FROM breaks WHERE id = ?", .{blob(&break_id)})) |on| {
             if (!on.eql(shift_id)) return error.Conflict;
         }
-        if (out_ts == null) _ = try self.closeRunning(@max(in_ts, now));
+        if (out_ts == null) {
+            _ = try self.closeRunning(@max(in_ts, now));
+            _ = try self.closeFocusForBreak(in_ts, now);
+        }
         try self.db.exec(
             \\INSERT INTO breaks (id, shift_id, in_ts, out_ts, created_ts, updated_ts)
             \\VALUES (?, ?, ?, ?, ?5, ?5)
@@ -1694,6 +1700,32 @@ pub const Store = struct {
             \\UPDATE focuses SET out_ts = max(in_ts, ?), outcome = ?, updated_ts = ?1 WHERE id = ?
         , .{ now, @tagName(outcome), blob(&open_id) });
         return open_id;
+    }
+
+    /// A break that began at `at` ends a focus set before it, as switched:
+    /// you stepped away before finishing. A focus set during the break
+    /// stays. Returns the focus ended, if any.
+    fn closeFocusForBreak(self: *Store, at: i64, now: i64) Error!?Uuid {
+        const open_id = try self.oneId(
+            \\SELECT id FROM focuses WHERE out_ts IS NULL AND deleted_ts IS NULL AND in_ts < ?
+        , .{at}) orelse return null;
+        try self.db.exec(
+            \\UPDATE focuses SET out_ts = ?, outcome = 'switched', updated_ts = ? WHERE id = ?
+        , .{ at, now, blob(&open_id) });
+        return open_id;
+    }
+
+    /// Ends the focus where a break on the open shift began, planned or
+    /// not, if one began after the focus was set and by `now`, as Start
+    /// Break does. Returns the focus ended, if any.
+    fn endFocusForBreaks(self: *Store, arena: Allocator, now: i64) Error!?Uuid {
+        const set = try self.currentFocus(arena) orelse return null;
+        const shift = try self.currentShift(arena) orelse return null;
+        var at: ?i64 = null;
+        for (try self.breaks(arena, shift.id)) |b| {
+            if (b.in_ts > set.in_ts and b.in_ts <= now and (at == null or b.in_ts < at.?)) at = b.in_ts;
+        }
+        return self.closeFocusForBreak(at orelse return null, now);
     }
 
     /// The focus, if one is set. Allocated in `arena`.
