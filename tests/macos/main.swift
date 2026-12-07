@@ -2104,9 +2104,9 @@ do {
   m.shiftLength = 8
   check(!m.isOnLunch(rule, now: at(10)), "not on a break")
 
-  // A 10-minute rest before lunch isn't it, but it was while it ran.
+  // A break before the window opens is a rest, even while it runs.
   m.startBreak(now: at(10))
-  check(m.isOnLunch(rule, now: at(10)), "the first break might be lunch")
+  check(!m.isOnLunch(rule, now: at(10)), "too early to be lunch")
   m.endBreak(now: at(10, 10))
   m.startBreak(now: at(12, 30))
   check(m.isOnLunch(rule, now: at(12, 30)), "the next one is lunch")
@@ -2147,10 +2147,11 @@ do {
   expectEqual(m.clockOut(now: at(11)), at(17, 40), "rest, then lunch to come")
 
   // On lunch, clock out holds until the minimum, then moves with the clock.
-  m.startBreak(now: at(12))
-  expectEqual(m.clockOut(now: at(12, 15)), at(17, 40), "early in lunch")
-  expectEqual(m.clockOut(now: at(12, 45)), at(17, 55), "a long lunch")
-  m.endBreak(now: at(13))
+  // The rest pushed the window to 12:10.
+  m.startBreak(now: at(12, 30))
+  expectEqual(m.clockOut(now: at(12, 45)), at(17, 40), "early in lunch")
+  expectEqual(m.clockOut(now: at(13, 15)), at(17, 55), "a long lunch")
+  m.endBreak(now: at(13, 30))
   expectEqual(m.clockOut(now: at(14)), at(18, 10), "the lunch you took")
   expectEqual(m.lunchAhead(now: at(14)), 0, "none left")
 
