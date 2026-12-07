@@ -1608,6 +1608,46 @@ test "focus - recent, edit, and delete" {
     try testing.expectError(error.NotFound, s.editFocus(current.id, "x", null, null, 72));
 }
 
+test "focus - edit its times" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
+    const first = try s.startFocus("billing export", billing, .switched, 30 * m);
+    _ = try s.endFocus(.done, 60 * m);
+    const second = try s.startFocus("ops runbook", null, .switched, 90 * m);
+
+    // An earlier start counts the half hour before it was set.
+    try testing.expectEqual(30 * m, (try s.focusDay(a, 0, 24 * 60 * m, 120 * m)).focuses[0].stats.on_secs);
+    try s.setFocusTimes(first, 0, 70 * m, 121 * m);
+    const d = try s.focusDay(a, 0, 24 * 60 * m, 121 * m);
+    try testing.expectEqual(0, d.focuses[0].focus.in_ts);
+    try testing.expectEqual(70 * m, d.focuses[0].focus.out_ts.?);
+    try testing.expectEqual(70 * m, d.focuses[0].stats.on_secs);
+    // How it ended stays.
+    try testing.expectEqual(store.focus.Outcome.done, d.focuses[0].focus.outcome.?);
+
+    // Ending before it starts, or into the next focus, is refused.
+    try testing.expectError(error.Conflict, s.setFocusTimes(first, 70 * m, 70 * m, 122 * m));
+    try testing.expectError(error.Conflict, s.setFocusTimes(first, 0, 100 * m, 122 * m));
+    // One that ended keeps an end; one still going has none, and can't
+    // start later than now or before the last one ended.
+    try testing.expectError(error.Conflict, s.setFocusTimes(first, 0, null, 122 * m));
+    try testing.expectError(error.Conflict, s.setFocusTimes(second, 80 * m, 100 * m, 122 * m));
+    try testing.expectError(error.Conflict, s.setFocusTimes(second, 130 * m, null, 122 * m));
+    try testing.expectError(error.Conflict, s.setFocusTimes(second, 65 * m, null, 122 * m));
+    try s.setFocusTimes(second, 70 * m, null, 122 * m);
+    try testing.expectEqual(70 * m, (try s.currentFocus(a)).?.in_ts);
+
+    try s.deleteFocus(first, 123 * m);
+    try testing.expectError(error.NotFound, s.setFocusTimes(first, 0, 10 * m, 124 * m));
+}
+
 test "meetings - work layers over a meeting, counted once" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

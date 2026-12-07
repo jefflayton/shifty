@@ -1780,6 +1780,30 @@ pub const Store = struct {
         try self.commit();
     }
 
+    /// Moves a focus's start and, for one that ended, its end. One still
+    /// going keeps going: `out_ts` must be null for it, and set for one
+    /// that ended. `Conflict` if it would end at or before it starts, start
+    /// after `now`, or overlap another focus, since one focus is set at a
+    /// time and a day's focus time would count twice.
+    pub fn setFocusTimes(self: *Store, focus_id: Uuid, in_ts: i64, out_ts: ?i64, now: i64) Error!void {
+        try self.begin();
+        errdefer self.rollback();
+        const running = try self.oneInt(
+            \\SELECT out_ts IS NULL FROM focuses WHERE id = ? AND deleted_ts IS NULL
+        , .{blob(&focus_id)}) orelse return error.NotFound;
+        if ((running != 0) != (out_ts == null)) return error.Conflict;
+        if (in_ts > now) return error.Conflict;
+        if (out_ts) |end| if (end <= in_ts) return error.Conflict;
+        if (try self.oneInt(
+            \\SELECT 1 FROM focuses
+            \\WHERE deleted_ts IS NULL AND id != ? AND in_ts < ? AND (out_ts IS NULL OR out_ts > ?)
+        , .{ blob(&focus_id), out_ts orelse std.math.maxInt(i64), in_ts }) != null) return error.Conflict;
+        try self.db.exec(
+            \\UPDATE focuses SET in_ts = ?, out_ts = ?, updated_ts = ? WHERE id = ?
+        , .{ in_ts, out_ts, now, blob(&focus_id) });
+        try self.commit();
+    }
+
     /// Deletes a focus, as if it was never set.
     pub fn deleteFocus(self: *Store, focus_id: Uuid, now: i64) Error!void {
         try self.db.exec(

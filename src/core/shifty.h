@@ -197,6 +197,11 @@ ShiftyResult shifty_end_focus(ShiftyStore *store, int32_t how, int64_t now);
 // Note and project; how it ended too, for one that did, when `how` is 0 or 1.
 ShiftyResult shifty_edit_focus(ShiftyStore *store, ShiftyId focus_id, const char *note,
                                const ShiftyId *project_id, int32_t how, int64_t now);
+// Start, and end for one that ended; `running` nonzero for one still going.
+// SHIFTY_CONFLICT if it would end before it starts, start after `now`, or
+// overlap another focus.
+ShiftyResult shifty_set_focus_times(ShiftyStore *store, ShiftyId focus_id, int64_t in_ts,
+                                    int64_t out_ts, int32_t running, int64_t now);
 ShiftyResult shifty_delete_focus(ShiftyStore *store, ShiftyId focus_id, int64_t now);
 // {"focus":{"id","note","project_id","in_ts","out_ts","outcome"},"stats":{
 // "focus_secs","on_secs","detours","detour_secs","drifts","off_secs",

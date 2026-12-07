@@ -141,6 +141,19 @@ import Observation
     }
   }
 
+  /// Moves a focus's start and, for one that ended, its end (nil for one
+  /// still going). False, with nothing changed, if it would end before it
+  /// starts, start later than now, or run into another focus.
+  @discardableResult
+  func setTimes(_ focus: ShiftStore.Focus, start: Date, end: Date?, now: Date = Date()) -> Bool {
+    var saved = false
+    write(now) {
+      try store.setFocusTimes(focus.id, start: start, end: end, now: now)
+      saved = true
+    }
+    return saved
+  }
+
   func delete(_ focus: ShiftStore.Focus, now: Date = Date()) {
     write(now) { try store.deleteFocus(focus.id, now: now) }
   }

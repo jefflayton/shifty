@@ -2562,6 +2562,17 @@ do {
   expectEqual(focus.today.day.done, 1, "done counts")
   expectEqual(focus.recent.map(\.note), ["Ship it"], "a finished focus isn't offered again")
 
+  // Its times can be moved, but not to end before it starts or to run
+  // into the focus before it, which ended at 12:05.
+  let docs = focus.today.focuses.last!.focus
+  check(!focus.setTimes(docs, start: at(12, 20), end: at(12, 10), now: at(12, 45)), "ends before it starts")
+  check(!focus.setTimes(docs, start: at(12), end: at(12, 30), now: at(12, 45)), "overlaps Ship it")
+  expectEqual(focus.today.focuses.last?.focus.start, at(12, 5), "a refused change leaves it")
+  check(focus.setTimes(docs, start: at(12, 10), end: at(12, 40), now: at(12, 45)), "moved")
+  expectEqual(focus.today.focuses.last?.focus.start, at(12, 10))
+  expectEqual(focus.today.focuses.last?.focus.end, at(12, 40))
+  expectEqual(focus.today.focuses.last?.focus.outcome, .done, "still done")
+
   focus.resume(focus.recent[0], now: at(13))
   expectEqual(focus.current?.focus.projectId, web, "resumed on its own project")
   focus.discard(now: at(13, 1))
