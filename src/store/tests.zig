@@ -1527,6 +1527,51 @@ test "focus - set, switch, end, list, and a day's sum" {
     try testing.expectEqual(0, d2.day.stats.off_secs);
 }
 
+test "focus - a break ends it as switched" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+
+    const web = try s.createProject(.{ .name = "Web" }, 0);
+    const shift_id = try s.startShift(8 * h, at(9 * h));
+
+    // Start Break ends it where the break began.
+    const first = try s.startFocus("ship it", web, .switched, 9 * h);
+    _ = try s.startBreak(10 * h);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    const ended = (try s.recentFocuses(a, 1))[0];
+    try testing.expect(ended.id.eql(first));
+    try testing.expectEqual(10 * h, ended.out_ts.?);
+    try testing.expectEqual(store.focus.Outcome.switched, ended.outcome.?);
+
+    // One set during the break stays, and so does one past an older break.
+    _ = try s.startFocus("read docs", web, .switched, 10 * h + 60);
+    _ = try s.endBreak(10 * h + 900);
+    try testing.expect(try s.currentFocus(a) != null);
+    try testing.expectEqual(null, try s.stopForBreaks(a, 11 * h));
+    try testing.expect(try s.currentFocus(a) != null);
+
+    // A break the app saves running ends it too, and a focus set after
+    // it began stays on later saves.
+    const app_break: core.Uuid = .v7(io);
+    try s.putBreak(app_break, shift_id, 11 * h, null, 11 * h);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    _ = try s.startFocus("after the break", web, .switched, 11 * h + 60);
+    try s.putBreak(app_break, shift_id, 11 * h, null, 11 * h + 120);
+    try testing.expect(try s.currentFocus(a) != null);
+    try s.putBreak(app_break, shift_id, 11 * h, 11 * h + 900, 11 * h + 900);
+
+    // A planned break ends it once it begins, timer or not.
+    _ = try s.addBreak(shift_id, 12 * h, 13 * h, 11 * h + 900);
+    try testing.expectEqual(null, try s.stopForBreaks(a, 11 * h + 1800));
+    try testing.expect(try s.currentFocus(a) != null);
+    _ = try s.stopForBreaks(a, 12 * h + 60);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    try testing.expectEqual(12 * h, (try s.recentFocuses(a, 1))[0].out_ts.?);
+}
+
 test "focus - recent, edit, and delete" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

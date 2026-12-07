@@ -217,6 +217,8 @@ are a click away under the field.
 - **Meetings** pause the focus. Their time goes to the meeting's project and is counted apart,
   and when one ends with the timer somewhere else, the banner offers **Back to It**, which tracks
   the focus's project again.
+- **Breaks** end the focus as switched, where the break began: Start Break, or a planned break
+  like lunch once it starts. Pick it back up from the recent focuses under the field.
 - **Ending it**: **Done** when you finish (a win), **Switched** when you move on before finishing.
   Setting a new focus ends the old one as switched. A focus stays set across clock out until you
   end it.
