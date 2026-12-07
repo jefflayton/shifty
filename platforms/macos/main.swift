@@ -290,9 +290,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
   }
 
+  /// Settings open with the timesheet, on its desktop. Without the store
+  /// there's no timesheet, only settings.
   @objc func showSettings() {
     popover.close()
-    settingsWindow.show()
+    guard let mainWindow else {
+      settingsWindow.show()
+      return
+    }
+    mainWindow.show()
+    mainWindow.onActiveSpace { [weak self] in self?.settingsWindow.show() }
   }
 
   /// Clicking the Dock icon with the window closed (or minimized) shows it.

@@ -97,8 +97,9 @@ For a break you didn't plan, click **Start Break** when you leave and **End Brea
 Until then, the menu bar icon turns into the break's icon (a cup, unless you pick another under
 *Other Breaks* on the Breaks page) and clock out moves later as the break goes on.
 
-The menu bar shows your clock-out time next to the icon. **Settings…** (⌘,) opens the Settings
-window. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
+The menu bar shows your clock-out time next to the icon. **Open Timesheet…**, then **Shifty →
+Settings…** (⌘,), opens the Settings window, with the timesheet and on its desktop; drag it to
+make it bigger. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
 until your next break, or just the icon), whether it also shows your [focus](#focus) before that
 (**Show the focus**, like `Billing export · 5:00 PM`, cut short if it's long), and whether Shifty
 opens at login. **Clock Links**: the
