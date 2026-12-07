@@ -2673,8 +2673,8 @@ do {
 do {
   // RFC 7636's example.
   expectEqual(
-    GraphAuth.challenge(for: "dBjftJeZ4CVP-mA92hUuxDk4Vd8PtwN3w12LtUCZmQc"),
-    "E9Melhoa2OwvFrEMTJguCHaoeKt8URW3ShkBW8uFSY0", "PKCE S256")
+    GraphAuth.challenge(for: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+    "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", "PKCE S256")
   let verifier = GraphAuth.codeVerifier()
   expectEqual(verifier.count, 43, "32 bytes, base64url")
   check(!verifier.contains("=") && !verifier.contains("+") && !verifier.contains("/"), "url safe")
