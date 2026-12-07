@@ -117,9 +117,13 @@ private struct NewFocus: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack(spacing: 6) {
         TextField("What are you focusing on?", text: $note)
-          .textFieldStyle(.plain)
+          .textFieldStyle(.roundedBorder)
           .onSubmit(start)
         FocusProjectPicker(tracking: tracking, chosen: $project, following: focus.runningProject)
+        Button("Start", action: start)
+          .buttonStyle(.borderedProminent)
+          .disabled(isBlank)
+          .help(isBlank ? "Type what you're focusing on first" : "Start this focus (or press Return)")
       }
       if !focus.recent.isEmpty {
         HStack(spacing: 6) {
@@ -139,7 +143,12 @@ private struct NewFocus: View {
     .padding(.vertical, 6)
   }
 
+  private var isBlank: Bool {
+    note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+  }
+
   private func start() {
+    guard !isBlank else { return }
     focus.set(note, project: project)
     note = ""
     project = nil
