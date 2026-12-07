@@ -52,6 +52,22 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     }
   }
 
+  /// The menu bar's text with the focus shown: the focus first, cut to
+  /// `limit` characters, then `time` if there is one ("Billing export ·
+  /// 5:00 PM"). Just `time` with no focus.
+  static func withFocus(_ focus: String?, time: String?, limit: Int = focusLimit) -> String? {
+    guard let focus = focus?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty
+    else { return time }
+    let short =
+      focus.count > limit
+      ? focus.prefix(max(1, limit - 1)).trimmingCharacters(in: .whitespaces) + "…" : focus
+    guard let time else { return short }
+    return "\(short) · \(time)"
+  }
+
+  /// How much of the focus the menu bar shows, so it keeps its room.
+  static let focusLimit = 24
+
   /// "2h 15m", "45m". Rounds up, and never reads "0m", before clock out or
   /// past it.
   static func compact(_ seconds: TimeInterval) -> String {
@@ -158,6 +174,12 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   /// Whether to offer to go back to the focus when a meeting ends.
   var focusBackAfterMeeting: Bool {
     didSet { defaults.set(focusBackAfterMeeting, forKey: Self.focusBackKey) }
+  }
+
+  /// Whether the menu bar shows the focus, before its time. Kept on this
+  /// Mac.
+  var menuBarFocus: Bool {
+    didSet { defaults.set(menuBarFocus, forKey: Self.menuBarFocusKey) }
   }
 
   /// When to take lunch. Off until it's turned on. With the store, it's the
@@ -284,6 +306,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   /// Set while reading the store, so what was read isn't written back.
   @ObservationIgnored private var loading = false
   static let menuBarDisplayKey = "menuBarDisplay"
+  static let menuBarFocusKey = "menuBarFocus"
   static let clockOutLinkKey = "clockOutLink"
   static let clockOutLinkSetting = "clock_out_link"
   static let clockInLinkSetting = "clock_in_link"
@@ -337,6 +360,7 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     focusBackAfterMeeting = defaults.object(forKey: Self.focusBackKey) as? Bool ?? true
     menuBarDisplay =
       defaults.string(forKey: Self.menuBarDisplayKey).flatMap(MenuBarDisplay.init) ?? .clockOut
+    menuBarFocus = defaults.bool(forKey: Self.menuBarFocusKey)
     clockLinkMode =
       defaults.string(forKey: Self.clockLinkModeKey).flatMap(ClockLinkMode.init) ?? .ask
     separateClockInLink = Self.load(Self.clockInLinkSetting, store: store, defaults: defaults)

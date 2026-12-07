@@ -260,6 +260,15 @@ do {
   expectEqual(MenuBarDisplay.compact(2 * 3600 + 15 * 60), "2h 15m")
   expectEqual(MenuBarDisplay.compact(45 * 60), "45m")
   expectEqual(MenuBarDisplay.compact(20), "1m", "rounds up before clock out")
+  // The focus, before the time, cut short when it's long.
+  expectEqual(MenuBarDisplay.withFocus("Billing export", time: "5:00 PM"), "Billing export · 5:00 PM")
+  expectEqual(MenuBarDisplay.withFocus("Billing export", time: nil), "Billing export", "icon only")
+  expectEqual(MenuBarDisplay.withFocus(nil, time: "45m"), "45m", "no focus set")
+  expectEqual(MenuBarDisplay.withFocus("  ", time: nil), nil)
+  expectEqual(
+    MenuBarDisplay.withFocus("Write the quarterly billing export", time: "45m", limit: 12),
+    "Write the q… · 45m")
+  check(!Preferences(defaults: testDefaults("shifty-tests-menubar-focus")).menuBarFocus, "off by default")
   expectEqual(MenuBarDisplay.timeLeft.title(clockOut: at(17), now: at(14, 50)), "2h 10m")
   check(MenuBarDisplay.clockOut.title(clockOut: at(17), now: at(14)) != nil, "clock-out time")
   check(MenuBarDisplay.iconOnly.title(clockOut: at(17), now: at(14)) == nil, "icon only")

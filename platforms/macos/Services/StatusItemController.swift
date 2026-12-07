@@ -3,12 +3,14 @@ import Observation
 
 /// Keeps the menu bar item's icon and text current: the break's icon while
 /// you're on one (one you started, lunch, or one planned like a class), and
-/// the clock-out time, time left, or time until break beside it.
+/// the clock-out time, time left, or time until break beside it, after the
+/// focus if you chose to show it.
 @MainActor
 final class StatusItemController {
   private let item: NSStatusItem
   private let model: ShiftModel
   private let preferences: Preferences
+  private let focus: FocusModel?
   private var timer: Timer?
   /// The break symbol shown, nil for the shift icon, and the text.
   private var shown: (symbol: String?, title: String?)?
@@ -26,10 +28,13 @@ final class StatusItemController {
       ?? shiftIcon
   }
 
-  init(item: NSStatusItem, model: ShiftModel, preferences: Preferences) {
+  init(
+    item: NSStatusItem, model: ShiftModel, preferences: Preferences, focus: FocusModel? = nil
+  ) {
     self.item = item
     self.model = model
     self.preferences = preferences
+    self.focus = focus
     observe()
 
     // Time left counts down, a break pushes clock out later, planned breaks
@@ -54,15 +59,21 @@ final class StatusItemController {
 
   private func update(now: Date = Date()) {
     let symbol = breakSymbol(now: now)
-    let title = preferences.menuBarDisplay.title(
+    let time = preferences.menuBarDisplay.title(
       clockOut: model.clockOut(now: now), now: now, nextBreak: model.untilBreak(now: now),
       isClockedIn: model.isClockedIn)
+    let title =
+      preferences.menuBarFocus
+      ? MenuBarDisplay.withFocus(focus?.current?.focus.note, time: time) : time
     guard let button = item.button, shown?.symbol != symbol || shown?.title != title else {
       return
     }
     shown = (symbol, title)
 
     button.image = symbol.flatMap(Self.breakIcon) ?? Self.shiftIcon
+    // The whole focus, when the menu bar cut it short.
+    button.toolTip =
+      preferences.menuBarFocus ? focus?.current.map { "Focus: \($0.focus.note)" } : nil
     if let title {
       button.attributedTitle = NSAttributedString(
         string: title,
