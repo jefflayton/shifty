@@ -118,7 +118,11 @@ struct PopoverView: View {
         }
         MenuRowButton("Check for Updates…", action: updater.checkForUpdates)
           .disabled(!checkForUpdatesViewModel.canCheckForUpdates)
-        MenuRowButton("Settings…", shortcut: "⌘,", action: openSettings)
+        // Settings belong with the timesheet (Shifty → Settings…); only
+        // without it are they here.
+        if openTimesheet == nil {
+          MenuRowButton("Settings…", shortcut: "⌘,", action: openSettings)
+        }
         MenuRowButton("Quit Shifty", shortcut: "⌘Q") { NSApp.terminate(nil) }
       }
       .padding(.horizontal, -6)

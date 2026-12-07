@@ -34,7 +34,8 @@ struct SettingsPane: View {
   var shift: ShiftModel? = nil
   @State private var tool = CommandLineTool.status
 
-  /// Each tab's size: the window's, less its toolbar.
+  /// Each tab's smallest size: the window's, less its toolbar. Drag the
+  /// window to make every tab bigger.
   static let size = CGSize(width: 520, height: 480)
 
   var body: some View {
@@ -47,12 +48,12 @@ struct SettingsPane: View {
       }
     }
     .formStyle(.grouped)
-    // Every tab is one size, and scrolls when what's in it runs longer, so
-    // the window never outgrows the screen as settings are added.
+    // Every tab fills the window, and scrolls when what's in it runs
+    // longer, so the window never outgrows the screen as settings are added.
     .scrollBounceBehavior(.basedOnSize)
-    .frame(width: Self.size.width, height: Self.size.height)
-    // While the window resizes to another tab, stay at its top.
-    .frame(maxHeight: .infinity, alignment: .top)
+    .frame(
+      minWidth: Self.size.width, maxWidth: .infinity,
+      minHeight: Self.size.height, maxHeight: .infinity, alignment: .top)
   }
 
   @ViewBuilder private var general: some View {

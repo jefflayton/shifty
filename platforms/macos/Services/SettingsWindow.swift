@@ -2,7 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Settings, in a window of their own with toolbar tabs, like any Mac app's.
-/// ⌘, and the popover's Settings… open it.
+/// Shifty → Settings… (⌘,) opens it with the timesheet; the popover's
+/// Settings… only without the store.
 @MainActor
 final class SettingsWindow: NSObject, NSWindowDelegate {
   private let preferences: Preferences
@@ -35,9 +36,8 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
       let host = NSHostingController(
         rootView: SettingsPane(
           tab: tab, preferences: preferences, loginItem: loginItem, shift: shift))
-      // SettingsTabsController sizes the window to this, also when a pane
-      // grows, like Clock Links adding the clock-in link.
-      host.sizingOptions = .preferredContentSize
+      // Every pane fills the window, which you can make bigger.
+      host.sizingOptions = .minSize
       // Becomes the window's title while its tab is picked.
       host.title = tab.title
       let item = NSTabViewItem(viewController: host)
@@ -47,13 +47,18 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
     }
 
     let window = NSWindow(contentViewController: tabs)
-    window.styleMask = [.titled, .closable]
+    window.styleMask = [.titled, .closable, .resizable]
     window.toolbarStyle = .preference
+    // Open on the desktop you're on, where the timesheet is (see
+    // AppDelegate.showSettings), not the one it was last on.
+    window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     window.isReleasedWhenClosed = false
     window.delegate = self
+    window.contentMinSize = SettingsPane.size
+    window.setContentSize(SettingsPane.size)
     window.center()
+    // A size you drag it to is kept.
     window.setFrameAutosaveName("SettingsWindow")
-    tabs.fitWindow(animate: false)
     return window
   }
 
@@ -62,48 +67,12 @@ final class SettingsWindow: NSObject, NSWindowDelegate {
   }
 }
 
-/// Settings tabs that switch like System Settings' old panes: the new pane
-/// shows at once, and the window grows or shrinks to it with its top edge
-/// staying put. NSTabViewController's own sizing shows the new pane in the
-/// old window for its whole transition, then snaps.
+/// Settings tabs that switch at once, without NSTabViewController's
+/// transition. Every pane fills the window, so it keeps its size.
 final class SettingsTabsController: NSTabViewController {
   override func viewDidLoad() {
     super.viewDidLoad()
     transitionOptions = []
   }
-
-  override func tabView(_ tabView: NSTabView, didSelect item: NSTabViewItem?) {
-    super.tabView(tabView, didSelect: item)
-    fitWindow(animate: view.window?.isVisible ?? false)
-  }
-
-  /// A pane's content changed size. Instead of NSTabViewController's
-  /// snap, follow it the same way.
-  override func preferredContentSizeDidChange(for viewController: NSViewController) {
-    guard viewController === selected else { return }
-    fitWindow(animate: view.window?.isVisible ?? false)
-  }
-
-  private var selected: NSViewController? {
-    tabViewItems[safe: selectedTabViewItemIndex]?.viewController
-  }
-
-  /// Sizes the window to the selected pane, keeping its top-left corner.
-  func fitWindow(animate: Bool) {
-    guard let window = view.window, let size = selected?.preferredContentSize,
-      size.width > 0, size.height > 0
-    else { return }
-    let content = window.contentRect(forFrameRect: window.frame)
-    let target = window.frameRect(
-      forContentRect: NSRect(
-        x: content.minX, y: content.maxY - size.height, width: size.width, height: size.height))
-    guard target != window.frame else { return }
-    window.setFrame(target, display: true, animate: animate)
-  }
 }
 
-extension Array {
-  fileprivate subscript(safe index: Int) -> Element? {
-    indices.contains(index) ? self[index] : nil
-  }
-}

@@ -58,6 +58,41 @@ final class MainWindow: NSObject, NSWindowDelegate {
     AppWindows.present(window)
   }
 
+  /// Runs `body` once the window is on the desktop you're looking at: at
+  /// once if it's there, or after macOS switches to it. If no switch comes
+  /// (the window is closed, say), in a second anyway.
+  func onActiveSpace(_ body: @escaping @MainActor () -> Void) {
+    guard let window, window.isVisible, !window.isOnActiveSpace else {
+      body()
+      return
+    }
+    let once = Once()
+    let center = NSWorkspace.shared.notificationCenter
+    once.observer = center.addObserver(
+      forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+    ) { _ in
+      MainActor.assumeIsolated { once.run(body) }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+      MainActor.assumeIsolated { once.run(body) }
+    }
+  }
+
+  /// What `onActiveSpace` waits with: runs the first time only.
+  @MainActor
+  private final class Once {
+    var observer: NSObjectProtocol?
+    private var done = false
+
+    func run(_ body: @MainActor () -> Void) {
+      guard !done else { return }
+      done = true
+      if let observer { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+      observer = nil
+      body()
+    }
+  }
+
   private func makeWindow() -> NSWindow {
     let size = Self.defaultSize()
     let window = NSWindow(
@@ -118,9 +153,14 @@ final class MainWindow: NSObject, NSWindowDelegate {
 /// regular app with a Dock icon and menus, until the last one closes.
 @MainActor
 enum AppWindows {
+  /// The window shown last, which stays in front: Settings opens right
+  /// after the timesheet, before the timesheet's `claimMenuBar` is done.
+  private static weak var front: NSWindow?
+
   static func present(_ window: NSWindow) {
     let wasAccessory = NSApp.activationPolicy() != .regular
     NSApp.setActivationPolicy(.regular)
+    front = window
     window.makeKeyAndOrderFront(nil)
     NSApp.activate()
     if wasAccessory { claimMenuBar(window) }
@@ -147,11 +187,11 @@ enum AppWindows {
     dock.activate()
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
       NSApp.activate(ignoringOtherApps: true)
-      window.makeKeyAndOrderFront(nil)
+      (front ?? window).makeKeyAndOrderFront(nil)
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
         // macOS can keep another app active instead. Keep the window on
         // top anyway: clicking it activates Shifty, menu bar and all.
-        if !NSApp.isActive { window.orderFrontRegardless() }
+        if !NSApp.isActive { (front ?? window).orderFrontRegardless() }
       }
     }
   }
