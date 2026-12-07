@@ -398,7 +398,7 @@ import Observation
     guard let rule = preferences?.lunch.active else { return nil }
     return rule.plan(
       clockIn: shift.start, worked: shift.end == nil ? shift.length : worked(shift, now: now),
-      breaks: shift.breaks.map { .init(start: $0.start, end: $0.end) }, now: now)
+      breaks: shift.breaks.map { .init(start: $0.start, end: $0.end, isOneOff: $0.name != nil) }, now: now)
   }
 
   /// Seconds of `entry` inside the week, a running one counted up to `now`.

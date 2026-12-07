@@ -496,7 +496,18 @@ const TimesheetShift = struct {
     in_ts: i64,
     out_ts: ?i64,
     target_secs: i64,
-    breaks: []const store.Break,
+    breaks: []const TimesheetBreak,
+};
+
+/// A break on the timesheet. `name` and `icon` are its one-off break's, if
+/// a one-off put it on the shift; null otherwise.
+const TimesheetBreak = struct {
+    id: Uuid,
+    shift_id: Uuid,
+    in_ts: i64,
+    out_ts: ?i64,
+    name: ?[]const u8 = null,
+    icon: ?[]const u8 = null,
 };
 
 /// Writes the timesheet for `[from, to)` as UTF-8 JSON into a new buffer;
@@ -509,14 +520,30 @@ export fn shifty_timesheet_json(h: *Handle, from: i64, to: i64, out: *?[*]u8, le
     const a = arena.allocator();
     const names: store.report.Names = store.report.Names.load(&h.store, a) catch |e| return result(e);
     const shifts = h.store.shiftsBetween(a, from, to) catch |e| return result(e);
+    const one_offs = h.store.oneOffBreaks(a, from, to) catch |e| return result(e);
     const with_breaks = a.alloc(TimesheetShift, shifts.len) catch return .no_memory;
-    for (shifts, with_breaks) |sh, *o| o.* = .{
-        .id = sh.id,
-        .in_ts = sh.in_ts,
-        .out_ts = sh.out_ts,
-        .target_secs = sh.target_secs,
-        .breaks = h.store.breaks(a, sh.id) catch |e| return result(e),
-    };
+    for (shifts, with_breaks) |sh, *o| {
+        const brks = h.store.breaks(a, sh.id) catch |e| return result(e);
+        const named = a.alloc(TimesheetBreak, brks.len) catch return .no_memory;
+        for (brks, named) |b, *n| {
+            const one = store.sheet.oneOffOf(one_offs, b);
+            n.* = .{
+                .id = b.id,
+                .shift_id = b.shift_id,
+                .in_ts = b.in_ts,
+                .out_ts = b.out_ts,
+                .name = if (one) |x| x.name else null,
+                .icon = if (one) |x| x.icon else null,
+            };
+        }
+        o.* = .{
+            .id = sh.id,
+            .in_ts = sh.in_ts,
+            .out_ts = sh.out_ts,
+            .target_secs = sh.target_secs,
+            .breaks = named,
+        };
+    }
     const sheet: Timesheet = .{
         .entries = h.store.entriesBetween(a, from, to) catch |e| return result(e),
         .shifts = with_breaks,

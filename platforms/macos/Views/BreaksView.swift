@@ -178,10 +178,15 @@ private struct BreakDay: View {
 
   /// What a break was: lunch, a one-off, a scheduled break, or a break.
   private func describe(start: Date, end: Date?, lunch: LunchPlan?) -> (String, String) {
-    if let lunch = lunch?.lunch, lunch.start == start { return ("Lunch", BreakIcon.lunch) }
+    let isLunch = lunch?.lunch?.start == start
+    // A one-off goes by its own name, even when it was lunch.
     if let one = oneOffs.match(start: start, end: end) {
-      return (one.name, BreakIcon.symbol(one.icon, or: preferences.breakSymbol))
+      return (
+        isLunch ? "\(one.name) (lunch)" : one.name,
+        BreakIcon.symbol(one.icon, or: isLunch ? BreakIcon.lunch : preferences.breakSymbol)
+      )
     }
+    if isLunch { return ("Lunch", BreakIcon.lunch) }
     if let scheduled = preferences.scheduledBreaks.first(where: {
       $0.matches(start: start, end: end, calendar: model.calendar)
     }) {

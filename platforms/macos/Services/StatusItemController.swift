@@ -100,6 +100,9 @@ final class StatusItemController {
     if model.lunch(preferences.lunch, now: now)?.lunch?.start == planned.start {
       return preferences.lunch.symbol
     }
+    if let oneOff = model.oneOff(start: planned.start, end: planned.end) {
+      return BreakIcon.symbol(oneOff.icon, or: preferences.breakSymbol)
+    }
     return preferences.scheduledBreak(start: planned.start, end: planned.end)?
       .symbol(rest: preferences.breakSymbol) ?? preferences.breakSymbol
   }

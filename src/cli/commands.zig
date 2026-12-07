@@ -533,9 +533,6 @@ fn listBreaks(c: *Ctx, args: []const [:0]const u8) !void {
     const first = sheet.weekStart(ref, local.utcOffset(ref), try sheet.weekStartDay(&c.db, a));
     const w: sheet.Week = try .load(&c.db, a, sheet.weekDays(first, local.utcOffset));
 
-    // A break a one-off put on its shift goes by the one-off's name.
-    const one_offs = try c.db.oneOffBreaks(a, w.days[0], w.days[7]);
-
     try c.out.print("Breaks, week of {f}\n", .{fmt.date(w.days[0], local.utcOffset(w.days[0]))});
     var total: i64 = 0;
     var any = false;
@@ -551,12 +548,8 @@ fn listBreaks(c: *Ctx, args: []const [:0]const u8) !void {
                 const secs = (b.out_ts orelse @max(now, b.in_ts)) - b.in_ts;
                 total += secs;
                 try printSpan(c, b.in_ts, b.out_ts, off);
-                const is_lunch = if (plan) |p| p.isLunch(b.in_ts) else false;
-                var what: []const u8 = if (is_lunch) "Lunch" else "Break";
-                for (one_offs) |o| {
-                    if (o.out_ts == b.out_ts and o.in_ts <= b.in_ts and !is_lunch) what = o.name;
-                }
-                try c.out.print("  {s: >7}  {s}\n", .{ try padDur(c, secs), what });
+                // A break a one-off put on its shift goes by the one-off's name.
+                try c.out.print("  {s: >7}  {s}\n", .{ try padDur(c, secs), try w.breakName(a, sh, b, now) });
             }
             if (plan) |p| switch (p.status(now)) {
                 .missed => try c.out.writeAll("  No lunch\n"),
@@ -687,8 +680,7 @@ fn timesheet(c: *Ctx, args: []const [:0]const u8) !void {
             },
             .brk => |b| {
                 try printSpan(c, b.brk.in_ts, b.brk.out_ts, b.shift.shift.utc_offset_secs);
-                const lunch = if (try w.lunchOf(a, b.shift, now)) |p| p.isLunch(b.brk.in_ts) else false;
-                try c.out.print("  {s: >7}  {s}\n", .{ try padDur(c, (b.brk.out_ts orelse @max(now, b.brk.in_ts)) - b.brk.in_ts), if (lunch) "Lunch" else "Break" });
+                try c.out.print("  {s: >7}  {s}\n", .{ try padDur(c, (b.brk.out_ts orelse @max(now, b.brk.in_ts)) - b.brk.in_ts), try w.breakName(a, b.shift, b.brk, now) });
             },
         };
     }

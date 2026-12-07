@@ -8,6 +8,7 @@ const Stamp = core.local.Stamp;
 
 const store = @import("root.zig");
 const Store = store.Store;
+const sheet = store.sheet;
 
 fn at(ts: i64) Stamp {
     return .{ .ts = ts, .utc_offset_secs = -5 * 3600, .tz = "America/Chicago" };
@@ -1381,6 +1382,54 @@ test "one-off breaks - on today's shift straight away, until they start" {
     try testing.expectEqual(2, (try s.breaks(a, shift)).len);
     try s.deleteOneOffBreak(coffee, tue + 14 * h + 60);
     try testing.expectEqual(2, (try s.breaks(a, shift)).len);
+}
+
+test "one-off breaks - named on the week, and never a late lunch" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+
+    // Lunch has to start 3 to 5 hours in, for 30 minutes.
+    try s.putBreakPreset(.{
+        .id = .v7(io),
+        .name = "Lunch",
+        .rule = .{ .window = .{ .earliest_secs = 3 * h, .latest_secs = 5 * h, .minimum_secs = 30 * 60 } },
+    }, 0);
+    var doctor = oneOff(.v7(io), tue + 15 * h, tue + 16 * h);
+    doctor.name = "Doctor";
+    try s.putOneOffBreak(doctor, 0);
+
+    // In at 8: the doctor pushes clock out an hour, and lunch is still owed.
+    const id = try s.startShift(8 * h, at(tue + 8 * h));
+    const shift = (try s.currentShift(a)).?;
+    var brks = try s.breaks(a, id);
+    try testing.expectEqual(1, brks.len);
+    const lunch = (try sheet.Lunch.load(&s, a)).?;
+    try testing.expectEqual(tue + 17 * h + 30 * 60, try sheet.clockOut(a, shift, brks, lunch, tue + 9 * h));
+    const plan = (try lunch.planFor(a, shift, brks, tue + 9 * h)).?;
+    try testing.expectEqual(null, plan.lunch);
+    try testing.expectEqual(sheet.Plan.Status.upcoming, plan.status(tue + 9 * h));
+
+    // The timesheet calls it by its name.
+    const days = sheet.weekDays(sheet.weekStart(tue + 12 * h, -5 * h, 1), struct {
+        fn off(_: i64) i64 {
+            return -5 * h;
+        }
+    }.off);
+    var w: sheet.Week = try .load(&s, a, days);
+    try testing.expectEqualStrings("Doctor", try w.breakName(a, w.shifts[0], brks[0], tue + 9 * h));
+
+    // Lunch at noon: that's lunch, and the doctor's still the doctor. Clock
+    // out stays put: the lunch it counted is the one you took.
+    _ = try s.addBreak(id, tue + 12 * h, tue + 12 * h + 30 * 60, tue + 12 * h + 30 * 60);
+    brks = try s.breaks(a, id);
+    try testing.expectEqual(tue + 17 * h + 30 * 60, try sheet.clockOut(a, shift, brks, lunch, tue + 13 * h));
+    try testing.expect((try lunch.planFor(a, shift, brks, tue + 13 * h)).?.isLunch(tue + 12 * h));
+    w = try .load(&s, a, days);
+    try testing.expectEqualStrings("Lunch", try w.breakName(a, w.shifts[0], brks[0], tue + 13 * h));
+    try testing.expectEqualStrings("Doctor", try w.breakName(a, w.shifts[0], brks[1], tue + 13 * h));
 }
 
 // ── Organizations ──────────────────────────────────────────────────────────

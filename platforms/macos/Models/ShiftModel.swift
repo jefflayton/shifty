@@ -21,6 +21,9 @@ import Observation
   /// The lunch window, kept up with the settings. Until you've taken lunch,
   /// clock out counts its minimum for it.
   var lunchRule: LunchRule?
+  /// One-off breaks for the shift's day: a break that's one of them goes by
+  /// its name and is never a late lunch.
+  var oneOffs: [ShiftStore.OneOffBreak] = []
 
   @ObservationIgnored var store: ShiftStore?
 
@@ -76,10 +79,15 @@ import Observation
     guard let rule = rule?.active else { return nil }
     var spans = breaks.filter(\.isValid).map { brk in
       let (start, end) = ShiftTimes.anchor(brk, clockIn: clockInTime)
-      return LunchPlan.Span(start: start, end: end)
+      return LunchPlan.Span(start: start, end: end, isOneOff: oneOff(start: start, end: end) != nil)
     }
     if let breakStart { spans.append(.init(start: breakStart, end: nil)) }
     return rule.plan(clockIn: clockInTime, worked: shiftLength * 3600, breaks: spans, now: now)
+  }
+
+  /// The one-off break a break from `start` to `end` is, if any.
+  func oneOff(start: Date, end: Date?) -> ShiftStore.OneOffBreak? {
+    oneOffs.first { $0.matches(start: start, end: end) }
   }
 
   /// The enabled alarms that ring on this shift, with when. None off the
@@ -282,6 +290,7 @@ import Observation
       breaks = fresh.sorted { $0.inDate < $1.inDate }
       shiftID = id
       push(now: now)
+      try loadOneOffs(store, day: now)
     } catch {
       log("clock in:", error)
       pull()
@@ -403,6 +412,7 @@ import Observation
       }
       let pending = breaks.filter { !$0.isValid }
       if done + pending != breaks { breaks = done + pending }
+      try loadOneOffs(store, day: shift.clockIn)
       if let running = stored.first(where: { $0.end == nil }) {
         breakStartID = running.id
         if breakStart?.flooredToSecond != running.start { breakStart = running.start }
@@ -412,6 +422,13 @@ import Observation
     } catch {
       log("load from store:", error)
     }
+  }
+
+  /// The one-off breaks for the day of `day`.
+  private func loadOneOffs(_ store: ShiftStore, day: Date) throws {
+    let start = Calendar.current.startOfDay(for: day)
+    let fresh = try store.oneOffBreaks(DateInterval(start: start, duration: 24 * 60 * 60))
+    if fresh != oneOffs { oneOffs = fresh }
   }
 
   /// Copies alarm rules saved by a version before the store into it, once.

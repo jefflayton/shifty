@@ -128,7 +128,10 @@ page (or **Add One-Off Break** under *One-Off Breaks*) and pick the day, the tim
 icon; or run `shifty break plan 2pm 3pm -d thu -n Dentist`. It goes on that day's shift when you
 clock in, or straight away if you're on that day's shift and it's still to come, and pushes clock
 out later. Edit or remove one from the list, or `shifty break unplan 2pm -d thu`: until it starts,
-that takes it off your shift too.
+that takes it off your shift too. It shows by its name and icon on the timesheet, the Breaks page,
+the TUI, and `shifty sheet` and `shifty breaks`. A one-off isn't lunch unless it starts inside the
+[lunch window](#lunch-window), so a dentist's appointment later in the day still leaves lunch to
+take.
 
 With **Time Until Break** in the menu bar, Shifty counts down to the next break, then to the end
 of the one you're on; with no break left, it shows the time left. During a planned break the icon
@@ -143,6 +146,11 @@ scheduled break, kept in the shared database, but it adds no break: it's what Sh
 breaks against. Turn on **Lunch window** on the Breaks page and set
 when it opens and closes, counted in time worked (3h and 5h by default), and how long a break has
 to be to count as lunch (30 min). Shorter breaks before lunch push the window later.
+
+Lunch is the first break that long starting inside the window, including one planned ahead. A long
+break before the window opens is a rest, and pushes the window later like any other. One you start
+after the window closed is a late lunch, but a [one-off break](#one-off-breaks) there (or still to
+come) never is: lunch is still owed until you take it.
 
 On a shift long enough to need lunch, clock out counts lunch before you take it: the popover, menu
 bar, and clock-out alarms add the minimum lunch length to the shift until you go on lunch. On
