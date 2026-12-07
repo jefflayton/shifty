@@ -294,6 +294,34 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     didSet { defaults.set(personalIdle, forKey: Self.personalIdleKey) }
   }
 
+  /// Whether Shifty sets your Teams status while you're on a break, and
+  /// puts it back after. Off by default. Kept on this Mac.
+  var teamsStatus: Bool {
+    didSet { defaults.set(teamsStatus, forKey: Self.teamsStatusKey) }
+  }
+
+  /// The status a break sets.
+  var teamsBreakStatus: TeamsBreakStatus {
+    didSet { defaults.set(teamsBreakStatus.rawValue, forKey: Self.teamsBreakStatusKey) }
+  }
+
+  /// How Shifty sets it: in the Teams app, or through Microsoft 365.
+  var teamsStatusMethod: TeamsStatusMethod {
+    didSet { defaults.set(teamsStatusMethod.rawValue, forKey: Self.teamsStatusMethodKey) }
+  }
+
+  /// The Microsoft Entra app (client) ID to sign in with, for the
+  /// Microsoft 365 way. Shifty has none of its own.
+  var graphClientID: String {
+    didSet { defaults.set(graphClientID, forKey: Self.graphClientIDKey) }
+  }
+
+  /// The tenant to sign in to: your organization's domain or id, or blank
+  /// for any work account.
+  var graphTenant: String {
+    didSet { defaults.set(graphTenant, forKey: Self.graphTenantKey) }
+  }
+
   static let personalIdles: [TimeInterval] = [120, 300, 600, 900, 1800]
 
   static let autoSwitchDelays: [TimeInterval] = [10, 30, 60, 120, 300]
@@ -324,6 +352,11 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   static let rexHostsKey = "autoSwitch.rexHosts"
   static let personalTrackingKey = "personal.tracking"
   static let personalIdleKey = "personal.idle"
+  static let teamsStatusKey = "teams.status"
+  static let teamsBreakStatusKey = "teams.status.break"
+  static let teamsStatusMethodKey = "teams.status.method"
+  static let graphClientIDKey = "teams.graph.clientID"
+  static let graphTenantKey = "teams.graph.tenant"
   static let workDaysSetting = "work_days"
   static let lunchSetting = "lunch"
   static let snoozeSetting = "snooze_secs"
@@ -377,6 +410,14 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     rexHosts = defaults.string(forKey: Self.rexHostsKey) ?? ""
     personalTracking = defaults.object(forKey: Self.personalTrackingKey) as? Bool ?? true
     personalIdle = defaults.object(forKey: Self.personalIdleKey) as? TimeInterval ?? 300
+    teamsStatus = defaults.bool(forKey: Self.teamsStatusKey)
+    teamsBreakStatus =
+      defaults.string(forKey: Self.teamsBreakStatusKey).flatMap(TeamsBreakStatus.init) ?? .away
+    teamsStatusMethod =
+      defaults.string(forKey: Self.teamsStatusMethodKey).flatMap(TeamsStatusMethod.init)
+      ?? .teamsApp
+    graphClientID = defaults.string(forKey: Self.graphClientIDKey) ?? ""
+    graphTenant = defaults.string(forKey: Self.graphTenantKey) ?? ""
     breakIcon = Self.load(Self.breakIconSetting, store: store, defaults: defaults)
       .flatMap { $0.isEmpty ? nil : $0 }
 

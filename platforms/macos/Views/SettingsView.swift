@@ -358,8 +358,9 @@ private struct LinkValue: View {
   }
 }
 
-/// Breaks: the lunch window, scheduled breaks, and the icon for others. On
-/// the main window's Breaks page, or in Settings without the store.
+/// Breaks: the lunch window, scheduled breaks, the icon for others, and
+/// your Teams status during them. On the main window's Breaks page, or in
+/// Settings without the store.
 struct BreakSettings: View {
   @Bindable var preferences: Preferences
   /// The menu bar's shift, for adding a scheduled break to it today.
@@ -422,5 +423,7 @@ struct BreakSettings: View {
       .foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
     }
+
+    TeamsStatusSettings(preferences: preferences)
   }
 }
