@@ -2592,5 +2592,166 @@ do {
   expectEqual(focus.prompt?.kind, .afterMeeting, "the call ended, off the focus")
 }
 
+// MARK: Teams status during breaks
+
+do {
+  var f = TeamsStatusFollower()
+  expectEqual(
+    f.next(enabled: false, onBreak: true, status: .away, method: .teamsApp), nil,
+    "off: nothing")
+  expectEqual(
+    f.next(enabled: true, onBreak: false, status: .away, method: .teamsApp), nil,
+    "working: nothing")
+  expectEqual(
+    f.next(enabled: true, onBreak: true, status: .away, method: .teamsApp),
+    .set(.away, .teamsApp), "a break sets it")
+  expectEqual(
+    f.next(enabled: true, onBreak: true, status: .away, method: .teamsApp), nil,
+    "once a break")
+  f.didSet(.teamsApp)
+  expectEqual(
+    f.next(enabled: true, onBreak: true, status: .offline, method: .microsoft365), nil,
+    "changing the setting mid-break doesn't set it again")
+  expectEqual(
+    f.next(enabled: true, onBreak: false, status: .away, method: .microsoft365),
+    .restore(.teamsApp), "back with the way that set it")
+  expectEqual(f.applied, nil, "put back, worked or not")
+  expectEqual(
+    f.next(enabled: true, onBreak: false, status: .away, method: .teamsApp), nil,
+    "only once")
+
+  // A failed set isn't retried all break, and isn't put back.
+  _ = f.next(enabled: true, onBreak: true, status: .away, method: .teamsApp)
+  expectEqual(
+    f.next(enabled: true, onBreak: true, status: .away, method: .teamsApp), nil,
+    "no retry")
+  expectEqual(
+    f.next(enabled: true, onBreak: false, status: .away, method: .teamsApp), nil,
+    "nothing to put back")
+  expectEqual(
+    f.next(enabled: true, onBreak: true, status: .busy, method: .teamsApp),
+    .set(.busy, .teamsApp), "the next break tries again")
+
+  // Turning it off mid-break puts it back; a relaunch remembers.
+  var g = TeamsStatusFollower(applied: .microsoft365)
+  expectEqual(
+    g.next(enabled: false, onBreak: true, status: .away, method: .teamsApp),
+    .restore(.microsoft365), "off mid-break")
+}
+do {
+  expectEqual(TeamsBreakStatus.beRightBack.command, "/brb")
+  expectEqual(TeamsBreakStatus.offline.graph.availability, "Offline")
+  expectEqual(TeamsBreakStatus.offline.graph.activity, "OffWork", "Graph's pair for offline")
+  expectEqual(TeamsBreakStatus.doNotDisturb.graph.activity, "DoNotDisturb")
+
+  let m = ShiftModel()
+  m.clockInTime = at(9)
+  check(!m.isTakingBreak(now: at(10)), "not clocked in")
+  m.shiftID = UUID()
+  check(!m.isTakingBreak(now: at(10)), "working")
+  m.startBreak(now: at(10))
+  check(m.isTakingBreak(now: at(10, 5)), "a break you started")
+  m.endBreak(now: at(10, 15))
+  check(!m.isTakingBreak(now: at(10, 16)), "over")
+  m.breaks.append(brk(at(12), at(12, 30)))
+  check(m.isTakingBreak(now: at(12, 10)), "a planned break")
+  check(!m.isTakingBreak(now: at(12, 30)), "planned break over")
+
+  check(
+    TeamsSearchField.matches(role: "AXTextField", subrole: "AXSearchField", texts: []),
+    "a search field")
+  check(
+    TeamsSearchField.matches(role: "AXComboBox", subrole: nil, texts: [nil, "Search (⌘E)"]),
+    "described as search")
+  check(
+    !TeamsSearchField.matches(role: "AXTextArea", subrole: nil, texts: ["Type a message"]),
+    "a chat's message box isn't")
+  check(
+    !TeamsSearchField.matches(role: "AXButton", subrole: nil, texts: ["Search"]),
+    "a search button isn't")
+}
+do {
+  // RFC 7636's example.
+  expectEqual(
+    GraphAuth.challenge(for: "dBjftJeZ4CVP-mA92hUuxDk4Vd8PtwN3w12LtUCZmQc"),
+    "E9Melhoa2OwvFrEMTJguCHaoeKt8URW3ShkBW8uFSY0", "PKCE S256")
+  let verifier = GraphAuth.codeVerifier()
+  expectEqual(verifier.count, 43, "32 bytes, base64url")
+  check(!verifier.contains("=") && !verifier.contains("+") && !verifier.contains("/"), "url safe")
+
+  expectEqual(GraphAuth.tenant(""), "organizations", "any work account")
+  expectEqual(GraphAuth.tenant(" contoso.com "), "contoso.com")
+  expectEqual(GraphAuth.tenant("a/b?c"), "organizations", "not a tenant")
+  let url = GraphAuth.authorizeURL(
+    clientID: "abc", tenant: "contoso.com", challenge: "ch", state: "st")
+  let items = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
+  func item(_ name: String) -> String? { items.first { $0.name == name }?.value }
+  expectEqual(url.host, "login.microsoftonline.com")
+  expectEqual(url.path, "/contoso.com/oauth2/v2.0/authorize")
+  expectEqual(item("redirect_uri"), "shifty://auth")
+  expectEqual(item("code_challenge_method"), "S256")
+  check(item("scope")?.contains("Presence.ReadWrite") == true, "asks for presence only")
+
+  expectEqual(
+    GraphAuth.callback(URL(string: "shifty://auth?code=xyz&state=st")!, state: "st"),
+    .code("xyz"))
+  expectEqual(
+    GraphAuth.callback(URL(string: "shifty://auth?code=xyz&state=other")!, state: "st"), nil,
+    "someone else's state")
+  expectEqual(
+    GraphAuth.callback(
+      URL(string: "shifty://auth?error=access_denied&error_description=Needs%20admin&state=st")!,
+      state: "st"),
+    .failed("Needs admin"))
+
+  let body = String(
+    data: GraphAuth.refreshBody(clientID: "abc", refresh: "r+t/="), encoding: .utf8)!
+  check(body.contains("refresh_token=r%2Bt%2F%3D"), "form encoded: \(body)")
+  check(body.contains("grant_type=refresh_token"), "a refresh")
+
+  let tokens = GraphAuth.tokens(
+    from: Data(#"{"access_token":"a","refresh_token":"r","expires_in":3599,"id_token":"i"}"#.utf8))
+  expectEqual(tokens, GraphAuth.Tokens(access: "a", refresh: "r", expiresIn: 3599, id: "i"))
+  expectEqual(GraphAuth.tokens(from: Data("{}".utf8)), nil)
+  expectEqual(
+    GraphAuth.errorText(Data(#"{"error":{"code":"Forbidden","message":"No"}}"#.utf8)), "No")
+  expectEqual(
+    GraphAuth.errorText(Data(#"{"error":"invalid_grant","error_description":"Old"}"#.utf8)),
+    "Old")
+
+  // {"oid":"u1","preferred_username":"jeff@ace.com"}, unsigned.
+  let payload = GraphAuth.base64url(
+    Data(#"{"oid":"u1","preferred_username":"jeff@ace.com"}"#.utf8))
+  let account = GraphAuth.account(idToken: "e30.\(payload).sig")
+  expectEqual(account?.user, "u1")
+  expectEqual(account?.name, "jeff@ace.com")
+  check(GraphAuth.account(idToken: "nope") == nil, "not a token")
+
+  expectEqual(
+    GraphAuth.presenceURL(user: "u1", action: "clearUserPreferredPresence").absoluteString,
+    "https://graph.microsoft.com/v1.0/users/u1/presence/clearUserPreferredPresence")
+  let set = try! JSONSerialization.jsonObject(with: GraphAuth.setBody(.beRightBack))
+    as! [String: String]
+  expectEqual(set["availability"], "BeRightBack")
+  expectEqual(set["activity"], "BeRightBack")
+  expectEqual(set["expirationDuration"], "PT4H")
+
+  // The settings, on this Mac.
+  let d = testDefaults()
+  let prefs = Preferences(defaults: d)
+  check(!prefs.teamsStatus, "off by default")
+  expectEqual(prefs.teamsBreakStatus, .away)
+  expectEqual(prefs.teamsStatusMethod, .teamsApp)
+  prefs.teamsStatus = true
+  prefs.teamsBreakStatus = .offline
+  prefs.teamsStatusMethod = .microsoft365
+  prefs.graphClientID = "abc"
+  let again = Preferences(defaults: d)
+  check(again.teamsStatus, "kept")
+  expectEqual(again.teamsBreakStatus, .offline)
+  expectEqual(again.teamsStatusMethod, .microsoft365)
+  expectEqual(again.graphClientID, "abc")
+}
+
 print("\(count - failures)/\(count) checks passed")
 exit(failures == 0 ? 0 : 1)

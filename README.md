@@ -133,6 +133,25 @@ of the one you're on; with no break left, it shows the time left. During a plann
 turns into the break's, as it does for one you start yourself. Each scheduled break can have its
 own icon, picked from the button beside its name; without one it uses the break icon.
 
+### Teams status during breaks
+
+Turn on **Set your Teams status during breaks** under *Teams Status* on the Breaks page, and pick a
+status: Away, Be Right Back, Appear Offline, Busy, or Do Not Disturb. When a break starts (one you
+start from the menu bar, or a planned one), Shifty sets it; when the break ends, you clock out, or
+you turn it off, it puts it back. Out of Office isn't a Teams status (it comes from Outlook's
+automatic replies), so it isn't offered. Two ways to set it:
+
+- **Teams App** types Teams' own command, like `/away`, into its search box, then goes back to the
+  app you were in. It needs Accessibility access and Teams open, and only types while the search
+  box has focus, so a command can't land in a chat. It ends the break with `/available`, since
+  Teams' `/reset` only works in a message box.
+- **Microsoft 365 Sign-In** sets it quietly through Microsoft Graph and puts Teams back on
+  automatic. Shifty has no app of its own with Microsoft: register one in Microsoft Entra with a
+  *Mobile and desktop* redirect URI of `shifty://auth` and the delegated Graph permission
+  `Presence.ReadWrite`, paste its client ID (and your tenant, or leave it blank), and sign in. Your
+  organization may need to approve the app. A status Shifty sets this way ends by itself after
+  four hours.
+
 ### Lunch window
 
 Some jobs require lunch within a window of work. In California, for example, a 30-minute meal

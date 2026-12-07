@@ -51,6 +51,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     return focus
   }
   private var focusBanner: FocusBanner?
+  /// Sets your Teams status during breaks, if you turn it on.
+  lazy var teamsStatus = TeamsStatusController(preferences: preferences)
   /// Moves the timer to the project linked to where you work.
   lazy var autoSwitch = tracking.map { AutoSwitchModel(tracking: $0, preferences: preferences) }
   /// Tracks your own projects off the clock, by themselves.
@@ -204,6 +206,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       // Off the clock, a new day starts without yesterday's breaks.
       model.rollOverIfStale()
     }
+    // Your Teams status follows the break, if you asked it to.
+    teamsStatus.update(onBreak: model.isTakingBreak())
     guard let store, let version = try? store.dataVersion(), version != storeVersion else {
       // Focus counts move with the clock, and its questions come on time.
       focus?.tick()
