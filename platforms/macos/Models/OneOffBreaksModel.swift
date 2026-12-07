@@ -139,7 +139,6 @@ import Observation
   /// does and starts when it does or later (clock in cuts one that started
   /// before it).
   func match(start: Date, end: Date?) -> ShiftStore.OneOffBreak? {
-    guard let end else { return nil }
-    return breaks.first { abs($0.end.timeIntervalSince(end)) < 60 && start >= $0.start.addingTimeInterval(-59) && start < $0.end }
+    breaks.first { $0.matches(start: start, end: end) }
   }
 }

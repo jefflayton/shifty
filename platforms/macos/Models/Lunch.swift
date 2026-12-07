@@ -29,24 +29,40 @@ struct LunchRule: Codable, Equatable {
   }
 
   /// Where lunch falls on a shift, or nil if it's too short to need one.
+  /// The core's `Lunch.plan`, for the menu bar's own shift.
   /// - Parameters:
   ///   - worked: the shift's work, not counting breaks: its length while
   ///     you're on it, what you actually worked once it's over.
   ///   - breaks: its breaks; the one in progress has no end.
   func plan(clockIn: Date, worked: TimeInterval, breaks: [LunchPlan.Span], now: Date) -> LunchPlan? {
     guard worked > latest else { return nil }
-    let sorted = breaks.sorted { $0.start < $1.start }
-    // The first break long enough to be lunch, or the one you're on.
-    let lunch = sorted.first { b in
-      b.end.map { $0.timeIntervalSince(b.start) >= minimum } ?? true
+    // The first break that's lunch (see `takes`). Breaks before lunch push
+    // the window later; lunch itself doesn't.
+    var before: [(Date, Date)] = []
+    var lunch: LunchPlan.Span?
+    for b in breaks.sorted(by: { $0.start < $1.start }) {
+      if takes(b, clockIn: clockIn, before: before, now: now) {
+        lunch = b
+        break
+      }
+      before.append((b.start, b.end ?? max(now, b.start)))
     }
-    // Breaks before lunch push the window later; lunch itself doesn't.
-    let before = sorted.filter { b in lunch.map { b.start < $0.start } ?? true }
-      .map { ($0.start, $0.end ?? max(now, $0.start)) }
     return LunchPlan(
       opens: ShiftTimes.afterWork(earliest, clockIn: clockIn, breaks: before),
       closes: ShiftTimes.afterWork(latest, clockIn: clockIn, breaks: before),
       lunch: lunch)
+  }
+
+  /// Whether `b`, with the breaks `before` it, is lunch: long enough (or the
+  /// one you're on), and started in the window, planned ahead or not. One
+  /// before the window opens is a rest. One after it closes is a late lunch
+  /// once you've started it, unless it's a one-off break, which is
+  /// something else, like the dentist.
+  private func takes(_ b: LunchPlan.Span, clockIn: Date, before: [(Date, Date)], now: Date) -> Bool {
+    guard b.end.map({ $0.timeIntervalSince(b.start) >= minimum }) ?? true else { return false }
+    if b.start < ShiftTimes.afterWork(earliest, clockIn: clockIn, breaks: before) { return false }
+    if b.start <= ShiftTimes.afterWork(latest, clockIn: clockIn, breaks: before) { return true }
+    return b.start <= now && !b.isOneOff
   }
 
   /// Why a lunch alarm won't ring on a shift with `plan`, for when it won't.
@@ -100,6 +116,8 @@ struct LunchPlan: Equatable {
     var start: Date
     /// nil while it's running.
     var end: Date?
+    /// A one-off break, like the dentist: never a late lunch.
+    var isOneOff = false
   }
 
   var opens: Date

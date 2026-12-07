@@ -702,7 +702,7 @@ pub const Timesheet = struct {
             },
             .brk => |id| blk: {
                 const b = w.brk(id) orelse return;
-                break :blk try std.fmt.allocPrint(a, "Break\t{s}", .{try spanText(a, b.brk.in_ts, b.brk.out_ts, b.shift.shift.utc_offset_secs, self.now)});
+                break :blk try std.fmt.allocPrint(a, "{s}\t{s}", .{ try w.breakName(a, b.shift, b.brk, self.now), try spanText(a, b.brk.in_ts, b.brk.out_ts, b.shift.shift.utc_offset_secs, self.now) });
             },
         };
         try ctx.copyToClipboard(text);
@@ -1109,9 +1109,7 @@ pub const Timesheet = struct {
         try drawSpan(p, b.in_ts, b.out_ts, s.shift.utc_offset_secs);
         try drawDur(p, (b.out_ts orelse @max(self.now, b.in_ts)) - b.in_ts);
         p.pad(label_col);
-        const plan = try w.lunchOf(a, s, self.now);
-        const lunch = if (plan) |pl| pl.isLunch(b.in_ts) else false;
-        p.put(if (lunch) "Lunch" else "Break", yellow);
+        p.put(try w.breakName(a, s, b, self.now), yellow);
         if (b.out_ts == null) p.put("  on it now", dim) else if (b.in_ts > self.now) p.put("  planned", dim);
     }
 

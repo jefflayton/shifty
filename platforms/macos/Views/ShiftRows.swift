@@ -168,13 +168,16 @@ struct BreakLine: View {
     let late = isLunch && lunch?.status(now: now) == .late
     let preferences = model.preferences
     let scheduled =
-      isLunch ? nil : preferences?.scheduledBreak(start: times.start, end: times.end)
+      isLunch || brk.name != nil ? nil : preferences?.scheduledBreak(start: times.start, end: times.end)
     let rest = preferences?.breakSymbol ?? BreakIcon.rest
     let symbol =
       isLunch
       ? preferences?.lunch.symbol ?? BreakIcon.lunch
-      : scheduled?.symbol(rest: rest) ?? rest
-    let name = isLunch ? "Lunch" : scheduled.map { $0.name.isEmpty ? "Break" : $0.name } ?? "Break"
+      : brk.name != nil ? BreakIcon.symbol(brk.icon, or: rest) : scheduled?.symbol(rest: rest) ?? rest
+    // A one-off goes by its own name, even when it was lunch.
+    let name =
+      brk.name.map { isLunch ? "\($0) (lunch)" : $0 }
+      ?? (isLunch ? "Lunch" : scheduled.map { $0.name.isEmpty ? "Break" : $0.name } ?? "Break")
 
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 10) {

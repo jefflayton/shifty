@@ -149,6 +149,16 @@ final class ShiftStore {
 
     var start: Date { date(inTs) }
     var end: Date { date(outTs) }
+
+    /// Whether the break on a shift from `start` to `end` is this one: it
+    /// ends when this does and starts when it does or later (clock in cuts
+    /// one that started before it), give or take a minute. The core's
+    /// `oneOffOf`.
+    func matches(start: Date, end: Date?) -> Bool {
+      guard let end else { return false }
+      return abs(self.end.timeIntervalSince(end)) < 60 && start > self.start.addingTimeInterval(-60)
+        && start < self.end
+    }
   }
 
   /// One-off breaks overlapping `range`, earliest first.
@@ -315,6 +325,9 @@ final class ShiftStore {
     var id: UUID
     var inTs: Int64
     var outTs: Int64?
+    /// Its one-off break's name and icon, if a one-off put it on the shift.
+    var name: String?
+    var icon: String?
 
     var start: Date { date(inTs) }
     /// nil while you're on it.

@@ -70,6 +70,9 @@ pub const Lunch = struct {
     minimum_secs: i64,
     /// Whether starting and ending lunch offers the clock links.
     clock_link: bool,
+    /// One-off breaks, which are never a late lunch: a dentist's appointment
+    /// after the window is still owed a lunch.
+    one_offs: []const store.OneOffBreak = &.{},
 
     /// The first window preset, if it's on and makes sense.
     pub fn fromPresets(presets: []const store.BreakPreset) ?Lunch {
@@ -90,7 +93,9 @@ pub const Lunch = struct {
     }
 
     pub fn load(db: *Store, arena: Allocator) store.Error!?Lunch {
-        return fromPresets(try db.breakPresets(arena));
+        var l = fromPresets(try db.breakPresets(arena)) orelse return null;
+        l.one_offs = try db.oneOffBreaks(arena, std.math.minInt(i64), std.math.maxInt(i64));
+        return l;
     }
 
     /// Where lunch falls on a shift clocked in at `clock_in`, or null if it's
@@ -99,20 +104,16 @@ pub const Lunch = struct {
     /// oldest first; the one in progress has no end.
     pub fn plan(l: Lunch, clock_in: i64, work_secs: i64, brks: []const store.Break, now: i64) ?Plan {
         if (work_secs <= l.latest_secs) return null;
-        // The first break long enough to be lunch, or the one you're on.
+        // The first break that's lunch (see `takes`). Breaks before lunch
+        // push the window later; lunch itself doesn't.
         var lunch: ?Plan.Taken = null;
-        for (brks) |b| {
-            const long = if (b.out_ts) |out| out - b.in_ts >= l.minimum_secs else true;
-            if (long) {
-                lunch = .{ .start = b.in_ts, .end = b.out_ts };
-                break;
-            }
-        }
-        // Breaks before lunch push the window later; lunch itself doesn't.
         var buf: [64]core.shift.Interval = undefined;
         var n: usize = 0;
         for (brks) |b| {
-            if (lunch) |t| if (b.in_ts >= t.start) continue;
+            if (l.takes(b, clock_in, buf[0..n], now)) {
+                lunch = .{ .start = b.in_ts, .end = b.out_ts };
+                break;
+            }
             if (n == buf.len) break;
             buf[n] = .{ .in_ts = b.in_ts, .out_ts = b.out_ts orelse @max(now, b.in_ts) };
             n += 1;
@@ -122,6 +123,19 @@ pub const Lunch = struct {
             .closes = core.shift.clockIn(l.latest_secs, clock_in, buf[0..n]),
             .lunch = lunch,
         };
+    }
+
+    /// Whether `b`, with the breaks `before` it, is lunch: long enough (or
+    /// the one you're on), and started in the window, planned ahead or not.
+    /// One before the window opens is a rest. One after it closes is a late
+    /// lunch once you've started it, unless it's a one-off break, which is
+    /// something else, like the dentist.
+    fn takes(l: Lunch, b: store.Break, clock_in: i64, before: []const core.shift.Interval, now: i64) bool {
+        const long = if (b.out_ts) |out| out - b.in_ts >= l.minimum_secs else true;
+        if (!long) return false;
+        if (b.in_ts < core.shift.clockIn(l.earliest_secs, clock_in, before)) return false;
+        if (b.in_ts <= core.shift.clockIn(l.latest_secs, clock_in, before)) return true;
+        return b.in_ts <= now and oneOffOf(l.one_offs, b) == null;
     }
 
     /// Lunch on `shift`: the open one counts its length, an ended one what
@@ -141,6 +155,17 @@ pub const Lunch = struct {
         return @max(0, l.minimum_secs - (now - t.start));
     }
 };
+
+/// The one-off break a break on a shift is, if any: it ends when the one-off
+/// does and starts when it does or later (clock in cuts one that started
+/// before it), give or take the minute times are edited to.
+pub fn oneOffOf(one_offs: []const store.OneOffBreak, b: store.Break) ?store.OneOffBreak {
+    const out = b.out_ts orelse return null;
+    for (one_offs) |o| {
+        if (@abs(o.out_ts - out) < 60 and b.in_ts > o.in_ts - 60 and b.in_ts < o.out_ts) return o;
+    }
+    return null;
+}
 
 /// Lunch on one shift: the window it has to start in, and the break that was
 /// lunch, if there's been one.
@@ -277,6 +302,8 @@ pub const Week = struct {
     /// ISO weekdays you work: bit 0 is Monday.
     work_days: u7,
     lunch: ?Lunch,
+    /// One-off breaks overlapping the week, to name its breaks by.
+    one_offs: []store.OneOffBreak = &.{},
     /// The weekly goal, if one is set.
     goal_secs: ?i64 = null,
 
@@ -308,6 +335,7 @@ pub const Week = struct {
             .work_entries = work_entries.items,
             .work_days = try workDays(db, arena),
             .lunch = try Lunch.load(db, arena),
+            .one_offs = try db.oneOffBreaks(arena, days[0], days[7]),
             .goal_secs = try weeklyGoal(db, arena),
         };
     }
@@ -451,6 +479,19 @@ pub const Week = struct {
     /// Time per project and client this week.
     pub fn totals(w: Week, arena: Allocator, now: i64) Allocator.Error!report.Totals {
         return report.totals(arena, w.names, w.entries, w.days[0], @min(now, w.days[7]));
+    }
+
+    /// The one-off break `b` is, if any, for its name and icon.
+    pub fn oneOff(w: Week, b: store.Break) ?store.OneOffBreak {
+        return oneOffOf(w.one_offs, b);
+    }
+
+    /// What to call `b` on `s`: its one-off's name, "Lunch", or "Break". A
+    /// one-off that was lunch, in the window, keeps its name with "(lunch)".
+    pub fn breakName(w: Week, arena: Allocator, s: SheetShift, b: store.Break, now: i64) Allocator.Error![]const u8 {
+        const lunch = if (try w.lunchOf(arena, s, now)) |p| p.isLunch(b.in_ts) else false;
+        const one = w.oneOff(b) orelse return if (lunch) "Lunch" else "Break";
+        return if (lunch) try std.fmt.allocPrint(arena, "{s} (lunch)", .{one.name}) else one.name;
     }
 
     /// Lunch on `s`, if the window is on and the shift needs one.
@@ -769,6 +810,99 @@ test "lunch - plan, status, and time ahead" {
 
     // A shift too short to need lunch.
     try testing.expectEqual(null, lunch_rule.plan(in, 4 * h, &.{}, in));
+}
+
+test "lunch - only a break in the window is lunch" {
+    const in = tue + 9 * h;
+    // The window is 12 to 2. A dentist's one-off at 3 to 4 goes on the
+    // shift when you clock in, a break still to come.
+    const dentist: store.OneOffBreak = .{ .id = .v7At(2, @splat(0)), .name = "Dentist", .in_ts = in + 6 * h, .out_ts = in + 7 * h };
+    var rule = lunch_rule;
+    rule.one_offs = &.{dentist};
+    const planned = brkAt(dentist.in_ts, dentist.out_ts);
+
+    // Before it, it isn't lunch: lunch is still owed, and the window still
+    // opens and closes for the alarms.
+    const p = rule.plan(in, 8 * h, &.{planned}, in + h).?;
+    try testing.expectEqual(null, p.lunch);
+    try testing.expectEqual(in + 3 * h, p.opens);
+    try testing.expectEqual(in + 5 * h, p.closes);
+    try testing.expectEqual(Plan.Status.upcoming, p.status(in + h));
+    try testing.expectEqual(30 * 60, rule.ahead(p, in + h));
+    try testing.expect(!p.isLunch(planned.in_ts));
+
+    // Nor once it's begun, after the window closed: no lunch.
+    const p2 = rule.plan(in, 8 * h, &.{planned}, in + 6 * h + 10 * 60).?;
+    try testing.expectEqual(null, p2.lunch);
+    try testing.expectEqual(Plan.Status.missed, p2.status(in + 6 * h + 10 * 60));
+
+    // Lunch at 12:30 is lunch, with the dentist after it.
+    const real = brkAt(in + 3 * h + 30 * 60, in + 4 * h);
+    const p3 = rule.plan(in, 8 * h, &.{ real, planned }, in + 5 * h).?;
+    try testing.expect(p3.isLunch(real.in_ts));
+    try testing.expectEqual(Plan.Status.taken, p3.status(in + 5 * h));
+    try testing.expectEqual(0, rule.ahead(p3, in + 5 * h));
+
+    // Any long break still to come after the window isn't lunch yet either.
+    const p4 = lunch_rule.plan(in, 8 * h, &.{planned}, in + h).?;
+    try testing.expectEqual(null, p4.lunch);
+    try testing.expectEqual(30 * 60, lunch_rule.ahead(p4, in + h));
+}
+
+test "lunch - a one-off in the window is lunch" {
+    const in = tue + 9 * h;
+    const doctor: store.OneOffBreak = .{ .id = .v7At(2, @splat(0)), .name = "Doctor", .in_ts = in + 3 * h, .out_ts = in + 4 * h };
+    var rule = lunch_rule;
+    rule.one_offs = &.{doctor};
+    const b = brkAt(doctor.in_ts, doctor.out_ts);
+    const p = rule.plan(in, 8 * h, &.{b}, in + h).?;
+    try testing.expect(p.isLunch(b.in_ts));
+    try testing.expectEqual(0, rule.ahead(p, in + h));
+}
+
+test "lunch - a long break before the window opens is a rest" {
+    const in = tue + 9 * h;
+    // 10 to 10:45, before the window: not lunch, and it pushes the window
+    // 45 minutes later.
+    const early = brkAt(in + h, in + h + 45 * 60);
+    const p = lunch_rule.plan(in, 8 * h, &.{early}, in + 2 * h).?;
+    try testing.expectEqual(null, p.lunch);
+    try testing.expectEqual(in + 3 * h + 45 * 60, p.opens);
+    try testing.expectEqual(30 * 60, lunch_rule.ahead(p, in + 2 * h));
+
+    // Then lunch in the window counts.
+    const lunch = brkAt(in + 4 * h, in + 4 * h + 30 * 60);
+    const p2 = lunch_rule.plan(in, 8 * h, &.{ early, lunch }, in + 5 * h).?;
+    try testing.expect(p2.isLunch(lunch.in_ts));
+
+    // The one you're on, started before the window, isn't lunch either.
+    const on = brkAt(in + 2 * h, null);
+    const p3 = lunch_rule.plan(in, 8 * h, &.{on}, in + 2 * h + 10 * 60).?;
+    try testing.expectEqual(null, p3.lunch);
+}
+
+test "lunch - planned ahead in the window" {
+    const in = tue + 9 * h;
+    // Lunch put on the shift for 1 to 1:30: planned, so clock out doesn't
+    // count it twice.
+    const planned = brkAt(in + 4 * h, in + 4 * h + 30 * 60);
+    const p = lunch_rule.plan(in, 8 * h, &.{planned}, in + h).?;
+    try testing.expect(p.isLunch(planned.in_ts));
+    try testing.expectEqual(0, lunch_rule.ahead(p, in + h));
+}
+
+test "oneOffOf" {
+    const in = tue + 9 * h;
+    const dentist: store.OneOffBreak = .{ .id = .v7At(2, @splat(0)), .name = "Dentist", .in_ts = in + 6 * h, .out_ts = in + 7 * h };
+    const one_offs: []const store.OneOffBreak = &.{dentist};
+    try testing.expectEqualStrings("Dentist", oneOffOf(one_offs, brkAt(dentist.in_ts, dentist.out_ts)).?.name);
+    // Clock in cut it short; times edited to the minute.
+    try testing.expect(oneOffOf(one_offs, brkAt(dentist.in_ts + 20 * 60, dentist.out_ts)) != null);
+    try testing.expect(oneOffOf(one_offs, brkAt(dentist.in_ts - 30, dentist.out_ts + 30)) != null);
+    // Another break, or one still running, isn't it.
+    try testing.expectEqual(null, oneOffOf(one_offs, brkAt(dentist.in_ts, dentist.out_ts + 10 * 60)));
+    try testing.expectEqual(null, oneOffOf(one_offs, brkAt(dentist.in_ts - 10 * 60, dentist.out_ts)));
+    try testing.expectEqual(null, oneOffOf(one_offs, brkAt(dentist.in_ts, null)));
 }
 
 test "clockOut counts lunch to come" {

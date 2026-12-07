@@ -727,6 +727,30 @@ do {
   let eating = r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [span(at(12, 30), nil)], now: at(12, 40))!
   expectEqual(eating.status(now: at(12, 40)), .onLunch, "the break you're on counts")
 
+  // Only a break in the window is lunch. The dentist's one-off at 3 is on
+  // the shift from clock in, still to come: lunch is still owed, and the
+  // window alarms still ring.
+  let dentist = LunchPlan.Span(start: at(15), end: at(16), isOneOff: true)
+  let owed = r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [dentist], now: at(10))!
+  check(owed.lunch == nil, "a one-off after the window isn't lunch")
+  expectEqual(owed.status(now: at(10)), .upcoming)
+  expectEqual(opens.fireDate(clockIn: at(9), clockOut: at(18, 30), lunch: owed), at(12), "the window alarm still rings")
+  let atDentist = r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [dentist], now: at(15, 10))!
+  expectEqual(atDentist.status(now: at(15, 10)), .missed, "nor once it's begun")
+  let both = r.plan(
+    clockIn: at(9), worked: 8 * 3600, breaks: [span(at(12, 30), at(13)), dentist], now: at(13, 30))!
+  expectEqual(both.lunch?.start, at(12, 30), "lunch in the window, with the dentist after")
+  // Any long break still to come after the window isn't lunch yet.
+  check(r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [span(at(15), at(16))], now: at(10))!.lunch == nil,
+    "not until it starts")
+  // A long break before the window opens is a rest.
+  let early = r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [span(at(10), at(10, 45))], now: at(11))!
+  check(early.lunch == nil, "before the window")
+  expectEqual(early.opens, at(12, 45))
+  // A one-off in the window is lunch.
+  let doctor = LunchPlan.Span(start: at(12), end: at(13), isOneOff: true)
+  expectEqual(r.plan(clockIn: at(9), worked: 8 * 3600, breaks: [doctor], now: at(10))!.lunch?.start, at(12))
+
   // Saved in whole minutes; turning it off keeps the window.
   var custom = rule
   custom.earliest = 3.5 * 3600
@@ -744,6 +768,20 @@ do {
   check(model.lunch(LunchRule(), now: at(11)) == nil, "off")
   model.startBreak(now: at(12, 30))
   expectEqual(model.lunch(rule, now: at(12, 40))?.status(now: at(12, 40)), .onLunch)
+
+  // A break that's a one-off goes by it, and is never a late lunch.
+  let later = ShiftModel()
+  later.clockInTime = at(9)
+  later.shiftLength = 8
+  later.breaks = [brk(at(15), at(16))]
+  check(later.lunch(rule, now: at(16, 30))?.lunch != nil, "a break you took after the window is a late lunch")
+  later.oneOffs = [
+    ShiftStore.OneOffBreak(
+      id: UUID(), name: "Dentist", icon: nil, inTs: Int64(at(15).timeIntervalSince1970),
+      outTs: Int64(at(16).timeIntervalSince1970), clockLink: false)
+  ]
+  expectEqual(later.oneOff(start: at(15), end: at(16))?.name, "Dentist")
+  check(later.lunch(rule, now: at(16, 30))?.lunch == nil, "a one-off after the window isn't")
 
   let bar = ShiftSummary.span(plain, clockIn: at(9), clockOut: at(17), now: at(10))!
   expectEqual(bar, 0.375...0.625, "window as fractions of the shift")
@@ -2066,9 +2104,9 @@ do {
   m.shiftLength = 8
   check(!m.isOnLunch(rule, now: at(10)), "not on a break")
 
-  // A 10-minute rest before lunch isn't it, but it was while it ran.
+  // A break before the window opens is a rest, even while it runs.
   m.startBreak(now: at(10))
-  check(m.isOnLunch(rule, now: at(10)), "the first break might be lunch")
+  check(!m.isOnLunch(rule, now: at(10)), "too early to be lunch")
   m.endBreak(now: at(10, 10))
   m.startBreak(now: at(12, 30))
   check(m.isOnLunch(rule, now: at(12, 30)), "the next one is lunch")
@@ -2109,10 +2147,11 @@ do {
   expectEqual(m.clockOut(now: at(11)), at(17, 40), "rest, then lunch to come")
 
   // On lunch, clock out holds until the minimum, then moves with the clock.
-  m.startBreak(now: at(12))
-  expectEqual(m.clockOut(now: at(12, 15)), at(17, 40), "early in lunch")
-  expectEqual(m.clockOut(now: at(12, 45)), at(17, 55), "a long lunch")
-  m.endBreak(now: at(13))
+  // The rest pushed the window to 12:10.
+  m.startBreak(now: at(12, 30))
+  expectEqual(m.clockOut(now: at(12, 45)), at(17, 40), "early in lunch")
+  expectEqual(m.clockOut(now: at(13, 15)), at(17, 55), "a long lunch")
+  m.endBreak(now: at(13, 30))
   expectEqual(m.clockOut(now: at(14)), at(18, 10), "the lunch you took")
   expectEqual(m.lunchAhead(now: at(14)), 0, "none left")
 
