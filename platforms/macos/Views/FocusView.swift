@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// The main window's Focus page: the week's focuses by day, with each
@@ -147,9 +148,16 @@ private struct FocusRowView: View {
           .foregroundStyle(.secondary)
       }
       Spacer(minLength: 12)
-      Text(span)
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
+      HStack(spacing: 4) {
+        TimeField("Start", f.start, set: setStart)
+        Text("–").foregroundStyle(.secondary)
+        if let end = f.end {
+          TimeField("End", end, set: setEnd)
+        } else {
+          RunningLabel()
+        }
+      }
+      .frame(minWidth: 146, alignment: .leading)
       OutcomeBadge(outcome: ended ? f.outcome : nil, open: f.end == nil)
     }
     .contentShape(Rectangle())
@@ -180,10 +188,26 @@ private struct FocusRowView: View {
   /// Whether it ended this day.
   private var ended: Bool { row.focus.end.map { $0 < dayEnd } ?? false }
 
-  private var span: String {
-    let start = row.focus.start.formatted(date: .omitted, time: .shortened)
-    guard let end = row.focus.end else { return "\(start) – now" }
-    return "\(start) – \(end.formatted(date: .omitted, time: .shortened))"
+  /// Moves the start to `time` on the same day; an ended focus keeps its
+  /// end.
+  private func setStart(_ time: Date) {
+    let f = row.focus
+    save(start: ShiftTimes.on(f.start, timeOf: time, calendar: model.calendar), end: f.end)
+  }
+
+  /// Moves the end to `time`; one at or before the start is the next day,
+  /// as on the timesheet.
+  private func setEnd(_ time: Date) {
+    let f = row.focus
+    save(
+      start: f.start,
+      end: TimesheetModel.end(after: f.start, timeOf: time, calendar: model.calendar))
+  }
+
+  /// A change that would end it before it starts, start it later than
+  /// now, or run into another focus is refused, and the time goes back.
+  private func save(start: Date, end: Date?) {
+    if !focus.setTimes(row.focus, start: start, end: end) { NSSound.beep() }
   }
 }
 

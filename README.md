@@ -225,6 +225,10 @@ are a click away under the field.
 - The popover shows today's line, like `4h 10m of 5h on focus · 2 detours · 1h in meetings · 1
   done`, and the main window's **Focus** page (⌘5) shows each day's focuses, which you can rename,
   re-mark, or delete from their right-click menu.
+- **Editing times**: on the Focus page, click a focus's start or end time and type, as on the
+  timesheet. One still going only moves its start. A change that would end it before it starts,
+  start it later than now, or run into another focus is refused, so no time counts twice. Time on
+  focus, detours, and the day's line follow the new times.
 
 The detour cutoff is shared with the CLI (`focus_detour_secs`); the banner's two questions can be
 turned off in Settings → General.

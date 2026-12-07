@@ -881,6 +881,15 @@ final class ShiftStore {
     }
   }
 
+  /// Moves a focus's start and, for one that ended, its end (nil for one
+  /// still going). Throws a conflict if it would end before it starts,
+  /// start after `now`, or overlap another focus.
+  func setFocusTimes(_ id: UUID, start: Date, end: Date?, now: Date = Date()) throws {
+    try check(
+      shifty_set_focus_times(
+        handle, ShiftyId(id), ts(start), end.map(ts) ?? 0, end == nil ? 1 : 0, ts(now)))
+  }
+
   /// Forgets a focus, as if it was never set.
   func deleteFocus(_ id: UUID, now: Date = Date()) throws {
     try check(shifty_delete_focus(handle, ShiftyId(id), ts(now)))

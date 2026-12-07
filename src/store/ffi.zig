@@ -604,6 +604,14 @@ export fn shifty_edit_focus(h: *Handle, focus_id: Id, note: [*:0]const u8, proje
     return .ok;
 }
 
+/// Moves a focus's start and, for one that ended, its end. `running`
+/// nonzero for one still going, which keeps going. `conflict` if it would
+/// end before it starts, start after `now`, or overlap another focus.
+export fn shifty_set_focus_times(h: *Handle, focus_id: Id, in_ts: i64, out_ts: i64, running: i32, now: i64) Result {
+    h.store.setFocusTimes(id(focus_id), in_ts, if (running != 0) null else out_ts, now) catch |e| return result(e);
+    return .ok;
+}
+
 /// Deletes a focus, as if it was never set.
 export fn shifty_delete_focus(h: *Handle, focus_id: Id, now: i64) Result {
     h.store.deleteFocus(id(focus_id), now) catch |e| return result(e);
@@ -1157,6 +1165,9 @@ test "C API - focus" {
 
     try testing.expectEqual(Result.ok, shifty_end_focus(s, 0, 4000));
     try testing.expectEqual(Result.ok, shifty_edit_focus(s, f, "billing export v2", null, 1, 4001));
+    try testing.expectEqual(Result.conflict, shifty_set_focus_times(s, f, 4000, 3000, 0, 4001));
+    try testing.expectEqual(Result.conflict, shifty_set_focus_times(s, f, 0, 0, 1, 4001));
+    try testing.expectEqual(Result.ok, shifty_set_focus_times(s, f, 0, 4000, 0, 4001));
     {
         try testing.expectEqual(Result.ok, shifty_focus_day_json(s, 0, 86400, 5000, &ptr, &len));
         defer shifty_free(ptr, len);
