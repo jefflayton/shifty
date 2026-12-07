@@ -242,7 +242,7 @@ are a click away under the field.
 
 - **Detours**: time on another project shorter than the detour cutoff (15 minutes unless you
   change it in Settings → General) is a detour, like a quick support ticket, and doesn't end the
-  focus. A longer stretch counts as off focus, and a banner at the top right asks whether you're
+  focus. A longer stretch counts as off focus, and a banner at the top center asks whether you're
   still on it: **Done** or **Switched** end the focus when you went away, **Still On It** keeps it.
 - **Meetings** pause the focus. Their time goes to the meeting's project and is counted apart,
   and when one ends with the timer somewhere else, the banner offers **Back to It**, which tracks
