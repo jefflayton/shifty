@@ -1,16 +1,19 @@
 import AppKit
 import SwiftUI
 
-/// The focus's questions, in a small panel at the top right of the screen
+/// The focus's questions, in a small panel at the top center of the screen
 /// that floats without taking focus: after a meeting, whether to go back to
 /// the focus; away from it longer than a detour, whether you've switched.
-/// Auto-switch's banner has the top center.
+/// It sits where auto-switch's banner does, or just under it while that's
+/// up.
 @MainActor
 final class FocusBanner {
   private let model: FocusModel
   private var panel: NSPanel?
   /// The banner's size, as last laid out.
   private var size: CGSize?
+  /// Auto-switch's banner, while it's on screen, to sit under.
+  var above: () -> NSRect? = { nil }
 
   init(model: FocusModel) {
     self.model = model
@@ -26,6 +29,12 @@ final class FocusBanner {
     self.panel = panel
     place(panel)
     panel.orderFrontRegardless()
+  }
+
+  /// Places it again, as when auto-switch's banner comes or goes.
+  func reposition() {
+    guard let panel, panel.isVisible else { return }
+    place(panel)
   }
 
   private func makePanel() -> NSPanel {
@@ -54,18 +63,26 @@ final class FocusBanner {
     return panel
   }
 
-  /// Top right of the screen you're on, just under the menu bar.
+  /// Top center of the screen you're on, just under the menu bar, or under
+  /// auto-switch's banner while that's up there.
   private func place(_ panel: NSPanel) {
     let mouse = NSEvent.mouseLocation
     guard
       let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main
     else { return }
     let size = self.size ?? panel.contentView?.fittingSize ?? panel.frame.size
-    let visible = screen.visibleFrame
     panel.setFrame(
-      NSRect(
-        x: visible.maxX - size.width - 10, y: visible.maxY - size.height - 10,
-        width: size.width, height: size.height), display: true)
+      Self.frame(size: size, in: screen.visibleFrame, under: above()), display: true)
+  }
+
+  /// Centered at the top of `visible`, or 8 points under `other` when it's
+  /// on that screen.
+  static func frame(size: CGSize, in visible: NSRect, under other: NSRect?) -> NSRect {
+    var top = visible.maxY - 10
+    if let other, visible.intersects(other) { top = min(top, other.minY - 8) }
+    return NSRect(
+      x: visible.midX - size.width / 2, y: top - size.height, width: size.width,
+      height: size.height)
   }
 }
 

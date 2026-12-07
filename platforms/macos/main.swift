@@ -96,6 +96,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let model = self?.model, model.isClockedIn, !model.isOnBreak else { return nil }
         return model.clockInTime
       }
+      banner.moved = { [weak self] in self?.focusBanner?.reposition() }
       switchBanner = banner
       personal?.isClockedIn = { [weak self] in self?.model.isClockedIn ?? false }
       autoSwitch.yields = { [weak self] in self?.personal?.hasTimer ?? false }
@@ -106,6 +107,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     if let focus {
       let banner = FocusBanner(model: focus)
+      banner.above = { [weak self] in self?.switchBanner?.shownFrame }
       focus.promptChanged = { [weak banner] in banner?.update() }
       focusBanner = banner
       focus.reload()

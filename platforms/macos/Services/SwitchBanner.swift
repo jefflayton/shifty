@@ -17,8 +17,17 @@ final class SwitchBanner {
   /// Held while it plays.
   private var sound: NSSound?
 
+  /// Runs after it moves, shows, or hides, for the focus banner under it.
+  var moved: (() -> Void)?
+
   init(model: AutoSwitchModel) {
     self.model = model
+  }
+
+  /// Where it is, while it's on screen.
+  var shownFrame: NSRect? {
+    guard let panel, panel.isVisible else { return nil }
+    return panel.frame
   }
 
   /// Shows or hides the panel for the model's offer or switch.
@@ -29,12 +38,14 @@ final class SwitchBanner {
     shown = model.offer
     guard model.offer != nil || model.switched != nil else {
       panel?.orderOut(nil)
+      moved?()
       return
     }
     let panel = self.panel ?? makePanel()
     self.panel = panel
     place(panel)
     panel.orderFrontRegardless()
+    moved?()
     // The model acts when its time's up; the watcher only looks every few
     // seconds.
     guard let due = model.offer?.deadline ?? model.switched?.until else { return }
@@ -99,6 +110,7 @@ final class SwitchBanner {
       NSRect(
         x: visible.midX - size.width / 2, y: visible.maxY - size.height - 10, width: size.width,
         height: size.height), display: true)
+    if panel.isVisible { moved?() }
   }
 }
 
