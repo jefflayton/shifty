@@ -99,7 +99,9 @@ Until then, the menu bar icon turns into the break's icon (a cup, unless you pic
 
 The menu bar shows your clock-out time next to the icon. **Settings…** (⌘,) opens the Settings
 window. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
-until your next break, or just the icon), and whether Shifty opens at login. **Clock Links**: the
+until your next break, or just the icon), whether it also shows your [focus](#focus) before that
+(**Show the focus**, like `Billing export · 5:00 PM`, cut short if it's long), and whether Shifty
+opens at login. **Clock Links**: the
 links Clock In and Clock Out open. The lunch window, scheduled breaks, and break icons are on the
 [**Breaks** page](#timesheet-and-projects) of Shifty's window.
 

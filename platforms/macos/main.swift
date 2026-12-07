@@ -113,7 +113,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     statusItemController = StatusItemController(
-      item: item, model: model, preferences: preferences)
+      item: item, model: model, preferences: preferences, focus: focus)
     item.button?.action = #selector(toggle)
 
     popover = NSPopover()

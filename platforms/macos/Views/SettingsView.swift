@@ -121,6 +121,8 @@ struct SettingsPane: View {
       Picker("Menu bar shows", selection: $preferences.menuBarDisplay) {
         ForEach(MenuBarDisplay.allCases) { Text($0.label).tag($0) }
       }
+      Toggle("Show the focus", isOn: $preferences.menuBarFocus)
+        .help("What you're focusing on, before the time, cut short if it's long")
       Toggle(
         "Open at login",
         isOn: Binding(get: { loginItem.isEnabled }, set: { loginItem.setEnabled($0) }))
