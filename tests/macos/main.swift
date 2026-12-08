@@ -2626,6 +2626,21 @@ do {
   focus.discard(now: at(13, 1))
   check(!focus.isSet, "forgotten")
 
+  // Setting a focus is the one step: it goes on the project where you
+  // are, puts the timer there, and labels that time with its note.
+  focus.here = { .init(project: api) }
+  expectEqual(focus.suggestedProject, api, "where you are")
+  focus.set("Label it", now: at(13, 5))
+  tracking.reload(now: at(13, 5))
+  expectEqual(focus.current?.focus.projectId, api)
+  expectEqual(tracking.running?.projectId, api, "the timer moved to it")
+  expectEqual(tracking.running?.note, "Label it", "labeled with the focus")
+  focus.end(.done, now: at(13, 10))
+  tracking.reload(now: at(13, 10))
+  expectEqual(tracking.running?.projectId, api, "still on it")
+  expectEqual(tracking.running?.note, nil, "no label once it ended")
+  focus.here = { nil }
+
   // The detour setting, shared with the CLI.
   prefs.focusDetour = 20 * 60
   expectEqual(try! store.setting(Preferences.focusDetourSetting), "1200")

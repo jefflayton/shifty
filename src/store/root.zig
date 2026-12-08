@@ -98,6 +98,9 @@ pub const Entry = struct {
     meeting_id: ?Uuid = null,
     /// On a meeting: it needs your attention, so nothing layers over it.
     focus: bool = false,
+    /// The focus whose note is its label, if one filled it. A label typed
+    /// by hand has none.
+    focus_id: ?Uuid = null,
 };
 
 pub const Shift = struct {
@@ -273,6 +276,7 @@ const migrations = [_][:0]const u8{
     @embedFile("migrations/0009_organizations.sql"),
     @embedFile("migrations/0010_focus.sql"),
     @embedFile("migrations/0011_meeting_layers.sql"),
+    @embedFile("migrations/0012_focus_labels.sql"),
 };
 
 pub const Store = struct {
@@ -655,6 +659,7 @@ pub const Store = struct {
             optBlob(&e.meeting_id), at.ts,            at.ts,
         });
         try self.inheritFocus(new);
+        try self.labelFromFocus(new);
 
         try self.commit();
         return new;
@@ -769,6 +774,11 @@ pub const Store = struct {
             \\WHERE id = ? AND kind = 'meeting' AND out_ts IS NULL AND meeting_id IS NULL
             \\  AND note IS NOT ?
         , .{ blob(&entry_id), edit.note }) != null;
+        // A running timer moved to another project, as an unassigned one
+        // given a project is, takes the focus's label if it's on it.
+        const moved = edit.out_ts == null and try self.oneInt(
+            \\SELECT 1 FROM entries WHERE id = ? AND out_ts IS NULL AND project_id IS NOT ?
+        , .{ blob(&entry_id), optBlob(&project_id) }) != null;
         try self.db.exec(
             \\UPDATE entries SET project_id = ?, workspace_id = ?, in_ts = ?, out_ts = ?, note = ?,
             \\                   updated_ts = ?
@@ -776,7 +786,77 @@ pub const Store = struct {
         , .{ optBlob(&project_id), optBlob(&edit.workspace_id), edit.in_ts, edit.out_ts, edit.note, now, blob(&entry_id) });
         if (self.db.changes() == 0) return error.NotFound;
         if (renamed) try self.inheritFocus(entry_id);
+        if (moved) try self.labelFromFocus(entry_id);
         try self.commit();
+    }
+
+    /// A running entry that began this close to a focus change takes the
+    /// change whole, rather than leaving a sliver before it.
+    pub const label_grace_secs = 60;
+
+    /// Labels work `entry_id` with the set focus's note, if the focus is on
+    /// its project (any work, for a focus with no project). A label typed
+    /// by hand stays; one that's the focus's note already is taken as the
+    /// focus's, as when work picks up again after a meeting.
+    fn labelFromFocus(self: *Store, entry_id: Uuid) Error!void {
+        try self.db.exec(
+            \\UPDATE entries SET (note, focus_id) = (
+            \\    SELECT f.note, f.id FROM focuses f
+            \\    WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
+            \\      AND (f.project_id IS NULL OR f.project_id = entries.project_id))
+            \\WHERE id = ? AND kind = 'work'
+            \\  AND EXISTS (
+            \\    SELECT 1 FROM focuses f
+            \\    WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
+            \\      AND (f.project_id IS NULL OR f.project_id = entries.project_id)
+            \\      AND (entries.note IS NULL OR trim(entries.note) = '' OR entries.note = f.note))
+        , .{blob(&entry_id)});
+    }
+
+    /// After the focus changes at `at`: running work takes the set focus's
+    /// label if it's on the focus's project, and drops one a focus that
+    /// ended or moved gave it. A label typed by hand stays. The entry
+    /// splits at `at`, so the time before keeps its label, unless it began
+    /// within `label_grace_secs` of then.
+    fn relabelRunning(self: *Store, at: i64, now: i64) Error!void {
+        var stmt = try self.db.prepare(
+            \\SELECT e.id, e.in_ts, e.focus_id,
+            \\       e.note IS NULL OR trim(e.note) = ''
+            \\         OR (e.focus_id IS NOT NULL
+            \\             AND e.note IS (SELECT note FROM focuses WHERE id = e.focus_id)),
+            \\       (SELECT f.id FROM focuses f
+            \\        WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
+            \\          AND (f.project_id IS NULL OR f.project_id = e.project_id))
+            \\FROM entries e WHERE e.out_ts IS NULL AND e.deleted_ts IS NULL AND e.kind = 'work'
+        );
+        defer stmt.deinit();
+        if (!try stmt.step()) return;
+        const running = try id(stmt, 0);
+        const in_ts = stmt.int(1);
+        const has = try optId(stmt, 2);
+        const ours = stmt.int(3) != 0;
+        const want = try optId(stmt, 4);
+        if (!ours) return;
+        if (has == null and want == null) return;
+        if (has != null and want != null and has.?.eql(want.?)) return;
+
+        if (at <= in_ts + label_grace_secs) {
+            try self.db.exec(
+                \\UPDATE entries SET note = (SELECT note FROM focuses WHERE id = ?1), focus_id = ?1,
+                \\                   updated_ts = ?2
+                \\WHERE id = ?3
+            , .{ optBlob(&want), now, blob(&running) });
+            return;
+        }
+        try self.db.exec("UPDATE entries SET out_ts = ?, updated_ts = ? WHERE id = ?", .{ at, now, blob(&running) });
+        const new: Uuid = .v7(self.io);
+        try self.db.exec(
+            \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz, source,
+            \\                     note, kind, meeting_id, focus_id, created_ts, updated_ts)
+            \\SELECT ?1, project_id, workspace_id, ?2, utc_offset_secs, tz, source,
+            \\       (SELECT note FROM focuses WHERE id = ?3), kind, meeting_id, ?3, ?4, ?4
+            \\FROM entries WHERE id = ?5
+        , .{ blob(&new), at, optBlob(&want), now, blob(&running) });
     }
 
     pub fn deleteEntry(self: *Store, entry_id: Uuid, now: i64) Error!void {
@@ -902,7 +982,7 @@ pub const Store = struct {
     fn queryEntries(self: *Store, arena: Allocator, comptime where: []const u8, values: anytype) Error![]Entry {
         var stmt = try self.db.prepare(
             \\SELECT id, project_id, workspace_id, in_ts, utc_offset_secs, tz, out_ts, source, note, kind,
-            \\       meeting_id, focus
+            \\       meeting_id, focus, focus_id
             \\FROM entries
         ++ "\n" ++ where);
         defer stmt.deinit();
@@ -921,6 +1001,7 @@ pub const Store = struct {
             .kind = std.meta.stringToEnum(EntryKind, stmt.bytes(9)) orelse return error.Corrupt,
             .meeting_id = try optId(stmt, 10),
             .focus = stmt.int(11) != 0,
+            .focus_id = try optId(stmt, 12),
         });
         return out.items;
     }
@@ -1677,6 +1758,7 @@ pub const Store = struct {
             \\INSERT INTO focuses (id, note, project_id, in_ts, created_ts, updated_ts)
             \\VALUES (?, ?, ?, ?, ?4, ?4)
         , .{ blob(&new), text, optBlob(&project_id), now });
+        try self.relabelRunning(now, now);
         try self.commit();
         return new;
     }
@@ -1687,6 +1769,7 @@ pub const Store = struct {
         try self.begin();
         errdefer self.rollback();
         const ended = try self.closeFocus(outcome, now);
+        try self.relabelRunning(now, now);
         try self.commit();
         return ended;
     }
@@ -1712,6 +1795,7 @@ pub const Store = struct {
         try self.db.exec(
             \\UPDATE focuses SET out_ts = ?, outcome = 'switched', updated_ts = ? WHERE id = ?
         , .{ at, now, blob(&open_id) });
+        try self.relabelRunning(at, now);
         return open_id;
     }
 
@@ -1770,6 +1854,12 @@ pub const Store = struct {
         if (text.len == 0) return error.Conflict;
         try self.begin();
         errdefer self.rollback();
+        // The labels it filled take the new name; ones changed by hand stay.
+        try self.db.exec(
+            \\UPDATE entries SET note = ?1, updated_ts = ?2
+            \\WHERE focus_id = ?3 AND deleted_ts IS NULL
+            \\  AND note IS (SELECT note FROM focuses WHERE id = ?3)
+        , .{ text, now, blob(&focus_id) });
         try self.db.exec(
             \\UPDATE focuses SET note = ?, project_id = ?,
             \\    outcome = CASE WHEN out_ts IS NULL THEN NULL ELSE coalesce(?, outcome) END,
@@ -1777,6 +1867,8 @@ pub const Store = struct {
             \\WHERE id = ? AND deleted_ts IS NULL
         , .{ text, optBlob(&project_id), if (outcome) |o| @tagName(o) else null, now, blob(&focus_id) });
         if (self.db.changes() == 0) return error.NotFound;
+        // On another project now, the running timer may be on it or off it.
+        try self.relabelRunning(now, now);
         try self.commit();
     }
 
@@ -1804,12 +1896,21 @@ pub const Store = struct {
         try self.commit();
     }
 
-    /// Deletes a focus, as if it was never set.
+    /// Deletes a focus, as if it was never set: the labels it filled go
+    /// too, unless they were changed by hand.
     pub fn deleteFocus(self: *Store, focus_id: Uuid, now: i64) Error!void {
+        try self.begin();
+        errdefer self.rollback();
+        try self.db.exec(
+            \\UPDATE entries SET note = NULL, focus_id = NULL, updated_ts = ?1
+            \\WHERE focus_id = ?2 AND deleted_ts IS NULL
+            \\  AND note IS (SELECT note FROM focuses WHERE id = ?2)
+        , .{ now, blob(&focus_id) });
         try self.db.exec(
             \\UPDATE focuses SET deleted_ts = ?, updated_ts = ?1 WHERE id = ? AND deleted_ts IS NULL
         , .{ now, blob(&focus_id) });
         if (self.db.changes() == 0) return error.NotFound;
+        try self.commit();
     }
 
     /// The detour cutoff: the shared setting, or the default.

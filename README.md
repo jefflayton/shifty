@@ -234,11 +234,17 @@ the `week_start` setting.
 
 ### Focus
 
-The timer tracks which project you're on; a focus says what you meant to work on. It's optional:
-with none set, nothing changes. In the popover's **Focus** section, type what you're focusing on
-and press Return. It goes on the timer's project unless you pick another from the dot beside the
-field (or **Any Project**, where everything you track counts). Recent focuses you didn't finish
-are a click away under the field.
+The timer tracks which project you're on; a focus says what you meant to work on, in one step.
+It's optional: with none set, nothing changes. In the popover's **Focus** section, type what
+you're focusing on and press Return. It goes on the project linked to where you are (your repo),
+else the timer's, unless you pick another from the dot beside the field (or **Any Project**, where
+everything you track counts). Recent focuses you didn't finish are a click away under the field.
+
+- **Labels**: setting a focus puts the timer on its project (starting one if you're on shift), and
+  time on that project gets the focus as its timesheet label, so there's nothing to relabel. Time
+  on another project keeps no label and counts as a detour or off focus. Ending the focus stops
+  labeling from then on, renaming it renames its labels, and forgetting it takes them back. A
+  label you typed yourself is never replaced, and time from before the focus keeps what it had.
 
 - **Detours**: time on another project shorter than the detour cutoff (15 minutes unless you
   change it in Settings → General) is a detour, like a quick support ticket, and doesn't end the
@@ -599,7 +605,7 @@ line like `This week: 14h 30m of your 20h 00m goal, 5h 30m left; 1h 30m after to
 and `sheet` lists the goal with the week's totals.
 
 `shifty focus fix the export bug` sets a [focus](#focus) on the project you're tracking (`-p` picks
-another; no quotes needed), `shifty focus` shows it and today's line (`Today: 2h 50m of 3h 00m on
+another; no quotes needed), which labels that project's time from then on, `shifty focus` shows it and today's line (`Today: 2h 50m of 3h 00m on
 focus, 1 detour, 1h 00m in meetings.`), `shifty focus done` or `shifty focus switched` ends it, and
 `shifty focuses` lists the week's by day. `shifty focus detour 10m` changes the detour cutoff for
 the app too.

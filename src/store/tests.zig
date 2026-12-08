@@ -45,7 +45,7 @@ test "open - creates parent dirs, migrates once, keeps replica id" {
     var stmt = try b.db.prepare("PRAGMA user_version");
     defer stmt.deinit();
     try testing.expect(try stmt.step());
-    try testing.expectEqual(11, stmt.int(0));
+    try testing.expectEqual(12, stmt.int(0));
 }
 
 test "open - lunch alarms migration keeps existing rules" {
@@ -1655,6 +1655,103 @@ test "focus - recent, edit, and delete" {
     try testing.expectEqual(null, try s.currentFocus(a));
     try testing.expectError(error.NotFound, s.deleteFocus(current.id, 71));
     try testing.expectError(error.NotFound, s.editFocus(current.id, "x", null, null, 72));
+}
+
+/// Each entry's label overlapping `[from, to)`, oldest first, "-" for none.
+fn labels(s: *Store, a: std.mem.Allocator, from: i64, to: i64) ![]const []const u8 {
+    const rows = try s.entriesBetween(a, from, to);
+    const out = try a.alloc([]const u8, rows.len);
+    for (rows, out) |e, *o| o.* = e.note orelse "-";
+    return out;
+}
+
+fn expectLabels(want: []const []const u8, got: []const []const u8) !void {
+    try testing.expectEqual(want.len, got.len);
+    for (want, got) |w, g| try testing.expectEqualStrings(w, g);
+}
+
+test "focus - labels the work it's on" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+    const ops = try s.createProject(.{ .name = "Ops" }, 0);
+
+    // The time before the focus keeps no label; from it on, its note.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
+    const set = try s.startFocus("export", billing, .switched, 30 * m);
+    try expectLabels(&.{ "-", "export" }, try labels(&s, a, 0, 100 * m));
+    try testing.expect((try s.runningEntry(a)).?.focus_id.?.eql(set));
+
+    // A detour to another project isn't labeled; back on it, it is.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(40 * m));
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(45 * m));
+    try expectLabels(&.{ "-", "export", "-", "export" }, try labels(&s, a, 0, 100 * m));
+
+    // Renaming the focus renames what it labeled, but not a label changed
+    // by hand.
+    const first = (try s.entriesBetween(a, 30 * m, 31 * m))[0];
+    try s.setEntryNote(first.id, "by hand", 46 * m);
+    try s.editFocus(set, "export v2", billing, null, 50 * m);
+    try expectLabels(&.{ "-", "by hand", "-", "export v2" }, try labels(&s, a, 0, 100 * m));
+
+    // Ending it stops labeling from then on.
+    _ = try s.endFocus(.done, 60 * m);
+    try expectLabels(&.{ "-", "by hand", "-", "export v2", "-" }, try labels(&s, a, 0, 100 * m));
+
+    // A label typed by hand on the running timer stays, and it doesn't split.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .note = "mine" }, at(70 * m));
+    _ = try s.startFocus("other", billing, .switched, 80 * m);
+    try expectLabels(&.{"mine"}, try labels(&s, a, 70 * m, 100 * m));
+
+    // A timer started just before takes the focus whole, without a sliver.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(90 * m));
+    _ = try s.startFocus("runbook", ops, .switched, 90 * m + 30);
+    try expectLabels(&.{"runbook"}, try labels(&s, a, 90 * m, 100 * m));
+
+    // A focus on no project labels any work. Forgetting it takes back its
+    // labels.
+    const any = try s.startFocus("cleanup", null, .switched, 100 * m);
+    try expectLabels(&.{ "runbook", "cleanup" }, try labels(&s, a, 90 * m, 200 * m));
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(110 * m));
+    try expectLabels(&.{ "runbook", "cleanup", "cleanup" }, try labels(&s, a, 90 * m, 200 * m));
+    try s.deleteFocus(any, 120 * m);
+    try expectLabels(&.{ "runbook", "-", "-" }, try labels(&s, a, 90 * m, 200 * m));
+
+    // An unassigned timer given the focus's project takes its label.
+    _ = try s.startFocus("export", billing, .switched, 130 * m);
+    const loose = try s.startEntry(.{ .source = .menubar }, at(140 * m));
+    try expectLabels(&.{"-"}, try labels(&s, a, 140 * m, 200 * m));
+    try s.editEntry(loose, .{ .project_id = billing, .workspace_id = null, .in_ts = 140 * m, .out_ts = null, .note = null }, 145 * m);
+    try expectLabels(&.{"export"}, try labels(&s, a, 140 * m, 200 * m));
+
+    // A meeting keeps its title.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .kind = .meeting, .note = "Standup" }, at(150 * m));
+    try expectLabels(&.{"Standup"}, try labels(&s, a, 150 * m, 200 * m));
+}
+
+test "focus - a break ends its labels where it began" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+    _ = try s.startShift(8 * 60 * m, at(0));
+    _ = try s.startFocus("export", billing, .switched, 0);
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(10 * m));
+    try expectLabels(&.{"export"}, try labels(&s, a, 0, 100 * m));
+    _ = try s.startBreak(30 * m);
+    try testing.expectEqual(null, try s.currentFocus(a));
+    // Work after the break isn't labeled by the focus it ended.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(40 * m));
+    try expectLabels(&.{ "export", "-" }, try labels(&s, a, 0, 100 * m));
 }
 
 test "focus - edit its times" {

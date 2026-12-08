@@ -1,11 +1,13 @@
 import Foundation
 import Observation
 
-/// The focus, for the menu bar: what you mean to work on, apart from what
-/// the timer tracks. Setting one is optional; without it nothing changes.
-/// Time on other projects under the detour cutoff is a detour; longer is
-/// off focus, and Shifty asks whether you've switched. A meeting pauses
-/// it, and after one Shifty offers to go back. The CLI sees the same focus
+/// The focus, for the menu bar: what you mean to work on, in one step. It
+/// goes on the project where you are (you can pick another) and puts the
+/// timer there, and time on that project gets its note as the timesheet
+/// label. Setting one is optional; without it nothing changes. Time on
+/// other projects under the detour cutoff is a detour; longer is off
+/// focus, and Shifty asks whether you've switched. A meeting pauses it, and
+/// after one Shifty offers to go back. The CLI sees the same focus
 /// (`shifty focus`).
 @Observable final class FocusModel {
   /// Something to ask about the focus, in a banner.
@@ -42,6 +44,10 @@ import Observation
   @ObservationIgnored var promptChanged: (() -> Void)?
   /// Runs after a change here, for the timesheet's Focus page.
   @ObservationIgnored var didChange: (() -> Void)?
+  /// The project linked to where you are (your repo), if any.
+  @ObservationIgnored var here: () -> ShiftStore.Target? = { nil }
+  /// Whether you're on shift and not on a break, so a timer can start.
+  @ObservationIgnored var onShift: () -> Bool = { false }
   /// The stretch away you said to leave be, by when it began.
   @ObservationIgnored private var keptSince: Date?
   /// When the last meeting ended, while its offer to go back stands.
@@ -103,13 +109,32 @@ import Observation
     write(now) { try store.stopForBreaks(now: now) }
   }
 
-  /// Sets the focus to `note`, on `project`; nil for the running timer's.
-  /// One you had ends as switched.
+  /// Sets the focus to `note`, on `project`; nil for where you are (see
+  /// `suggestedProject`). One you had ends as switched. The timer goes to
+  /// its project, and its time there is labeled with the note.
   func set(_ note: String, project: UUID?? = nil, now: Date = Date()) {
     let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !note.isEmpty else { return }
-    let project = project ?? runningProject
+    let project = project ?? suggestedProject
     write(now) { _ = try store.startFocus(note: note, project: project, now: now) }
+    track(project, now: now)
+  }
+
+  /// Puts the timer on the focus's project, so setting a focus is the one
+  /// step: a timer on another project moves there, and with none running
+  /// one starts while you're on shift. During a call the meeting decides,
+  /// so nothing moves.
+  private func track(_ project: UUID?, now: Date) {
+    guard let project, tracking.call == nil else { return }
+    if let running = tracking.running {
+      guard !running.isMeeting, running.projectId != project else { return }
+    } else if !onShift() {
+      return
+    }
+    let place = here()
+    tracking.choose(
+      project: project, workspace: place?.project == project ? place?.workspace : nil, now: now)
+    reload(now: now)
   }
 
   /// Sets an old focus again.
@@ -232,6 +257,10 @@ import Observation
   }
 
   // MARK: Reading
+
+  /// The project a new focus goes on unless you pick one: the one linked
+  /// to where you are, else the timer's.
+  var suggestedProject: UUID? { here()?.project ?? runningProject }
 
   /// The project the timer's on, unless it's a meeting.
   var runningProject: UUID? {

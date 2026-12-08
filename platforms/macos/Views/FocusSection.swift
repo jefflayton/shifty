@@ -104,13 +104,14 @@ private struct CurrentFocus: View {
   }
 }
 
-/// A field for what you mean to work on, on the running timer's project
-/// unless you pick another, and recent ones to go back to.
+/// A field for what you mean to work on, on the project where you are
+/// unless you pick another, and recent ones to go back to. Starting it puts
+/// the timer there, and labels that time with it.
 private struct NewFocus: View {
   let focus: FocusModel
   let tracking: TrackingModel
   @State private var note = ""
-  /// The project picked; nil follows the timer.
+  /// The project picked; nil follows where you are.
   @State private var project: UUID?? = nil
 
   var body: some View {
@@ -119,11 +120,15 @@ private struct NewFocus: View {
         TextField("What are you focusing on?", text: $note)
           .textFieldStyle(.roundedBorder)
           .onSubmit(start)
-        FocusProjectPicker(tracking: tracking, chosen: $project, following: focus.runningProject)
+        FocusProjectPicker(tracking: tracking, chosen: $project, following: focus.suggestedProject)
         Button("Start", action: start)
           .buttonStyle(.borderedProminent)
           .disabled(isBlank)
-          .help(isBlank ? "Type what you're focusing on first" : "Start this focus (or press Return)")
+          .help(
+            isBlank
+              ? "Type what you're focusing on first"
+              : "Start this focus (or press Return): the timer goes to its project, and that time is labeled with it"
+          )
       }
       if !focus.recent.isEmpty {
         HStack(spacing: 6) {
@@ -155,17 +160,18 @@ private struct NewFocus: View {
   }
 }
 
-/// Which project the focus is on: the timer's, unless you pick another.
+/// Which project the focus is on: where you are, unless you pick another.
 private struct FocusProjectPicker: View {
   let tracking: TrackingModel
   @Binding var chosen: UUID??
-  /// The timer's project, used while nothing's picked.
+  /// Where you are's project (else the timer's), used while nothing's
+  /// picked.
   let following: UUID?
 
   var body: some View {
     let current = chosen ?? following
     Menu {
-      Button("The Timer's Project") { chosen = nil }
+      Button("Where You Are") { chosen = nil }
       Button("Any Project") { chosen = .some(nil) }
       Divider()
       ForEach(ProjectGroup.of(tracking.projects, in: tracking.organizations)) { group in
