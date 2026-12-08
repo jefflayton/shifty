@@ -108,6 +108,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     if let focus {
       let banner = FocusBanner(model: focus)
       banner.above = { [weak self] in self?.switchBanner?.shownFrame }
+      focus.here = { [weak self] in
+        guard let place = self?.autoSwitch?.seen?.place, let project = place.projectId else {
+          return nil
+        }
+        return ShiftStore.Target(project: project, workspace: place.workspaceId)
+      }
+      focus.onShift = { [weak self] in
+        guard let model = self?.model else { return false }
+        return model.isClockedIn && !model.isOnBreak
+      }
       focus.promptChanged = { [weak banner] in banner?.update() }
       focusBanner = banner
       focus.reload()
