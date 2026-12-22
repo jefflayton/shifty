@@ -70,21 +70,6 @@ pub const usage =
     \\                             Track a meeting until the next start
     \\                             or stop
     \\  meetings [<day>] [--last]  The week's meetings, by day
-    \\  focus                      What you're focusing on, and today's
-    \\                             focus so far
-    \\  focus <note> [-p <project>[/<workspace>]]
-    \\                             Set a focus: what you mean to work on.
-    \\                             Time away under the detour cutoff is a
-    \\                             detour; longer is off focus. Meetings
-    \\                             pause it. Default project: the one
-    \\                             you're tracking. A focus you had ends
-    \\                             as switched
-    \\  focus done|switched        End the focus: you finished it, or
-    \\                             moved on to something else
-    \\  focus drop                 Forget the focus, as if never set
-    \\  focus detour [<length>]    Show or set the detour cutoff
-    \\                             (default 15m)
-    \\  focuses [<day>] [--last]   The week's focuses, by day
     \\  stop                       Stop tracking
     \\  log [--week] [--org <name>]
     \\                             Time by project, today or the last 7
@@ -126,9 +111,19 @@ pub const usage =
     \\                             The same for an app
     \\  keyword add <project>[/<workspace>] <word>...
     \\                             A window titled with <word> (a Rex
-    \\                             session or tab, say) is <project>'s
-    \\  keyword remove <word>...   Stop matching <word>
+    \\                             session or tab, say) is <project>'s.
+    \\                             Several at once: split them at commas,
+    \\                             or one a line in quotes
+    \\  keyword remove <word>...   Stop matching <word> (commas too)
     \\  keywords                   List keywords and their projects
+    \\  ticket add <project>[/<workspace>] <prefix>
+    \\                             A Rex tab or session with a ticket
+    \\                             like ABC-123 is <project>'s, for
+    \\                             prefix ABC. Any ticket number labels
+    \\                             the work it's on
+    \\  ticket remove <prefix> [<project>]
+    \\                             Stop matching <prefix>
+    \\  tickets                    List ticket prefixes and their projects
     \\  hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
     \\                             bar which folder your terminal is in
     \\  hook rex                   Print a Lua script for `rex do` that
@@ -142,7 +137,7 @@ pub const usage =
     \\
 ;
 
-const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, focus, focuses, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, hook, here, rex };
+const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, ticket, tickets, hook, here, rex };
 
 pub fn isCommand(arg: []const u8) bool {
     return std.meta.stringToEnum(Command, arg) != null;
@@ -222,8 +217,6 @@ pub fn run(init: std.process.Init, out: *Io.Writer, err: *Io.Writer, args: []con
         .start => try start(&c, rest),
         .stop => try stop(&c, rest),
         .meetings => try meetings(&c, rest),
-        .focus => try focusCommand(&c, rest),
-        .focuses => try listFocuses(&c, rest),
         .log => try log(&c, rest),
         .orgs => try listOrganizations(&c, rest),
         .org => try organization(&c, rest),
@@ -236,6 +229,8 @@ pub fn run(init: std.process.Init, out: *Io.Writer, err: *Io.Writer, args: []con
         .unlink => try unlink(&c, rest),
         .keyword => try keyword(&c, rest),
         .keywords => try listKeywords(&c, rest),
+        .ticket => try ticket(&c, rest),
+        .tickets => try listTickets(&c, rest),
         .hook, .here, .rex, .tui => unreachable,
     }
 }
@@ -932,7 +927,7 @@ fn start(c: *Ctx, args: []const [:0]const u8) !void {
     if (spec) |s| {
         target = try resolve(c, s);
     } else if (try cwd(c)) |d| {
-        const p = try place.resolve(&c.db, c.io, c.arena, d, null, null);
+        const p = try place.resolve(&c.db, c.io, c.arena, d, null, null, false);
         target = p.target;
         if (target == null) unlinked = p.root;
     }
@@ -1208,6 +1203,7 @@ fn listProjects(c: *Ctx, args: []const [:0]const u8) !void {
     if (projects.len == 0) return c.out.writeAll("No projects yet; `shifty project add <name>`.\n");
     const clients = try c.db.clients(c.arena);
     const orgs = try c.db.organizations(c.arena);
+    const links = try c.db.links(c.arena);
     for (orgs, 0..) |o, i| {
         try c.out.print("{s}{s}{s}\n", .{ if (i == 0) "" else "\n", o.name, if (o.tracking == .auto) "  (tracks itself, personal)" else "" });
         var any = false;
@@ -1216,6 +1212,8 @@ fn listProjects(c: *Ctx, args: []const [:0]const u8) !void {
             any = true;
             try c.out.print("  {s}", .{p.name});
             if (p.client_id) |cid| if (findById(store.Client, clients, cid)) |cl| try c.out.print("  ({s})", .{cl.name});
+            for (links) |l| if (std.mem.eql(u8, l.provider, place.ticket_provider) and l.target.project_id.eql(p.id))
+                try c.out.print("  {s}-…", .{l.external_id});
             try c.out.writeAll("\n");
             for (try c.db.workspaces(c.arena, p.id)) |w| try c.out.print("    /{s}\n", .{w.name});
         }
@@ -1356,13 +1354,13 @@ fn link(c: *Ctx, args: []const [:0]const u8) !void {
         error.NoWorkspaceId => return c.fail("this Situ repo's {s} has no workspace_id to link to a workspace", .{situ.file_name}),
         else => return e,
     };
-    const p = try place.resolve(&c.db, c.io, c.arena, dir, null, null);
+    const p = try place.resolve(&c.db, c.io, c.arena, dir, null, null, false);
     const what = p.root orelse p.folder orelse dir;
     const by: []const u8 = switch (via) {
         .situ => "its Situ ids",
         .git => p.repo.?.remote.?,
         .folder => "its path",
-        .app, .keyword => unreachable,
+        .app, .keyword, .ticket => unreachable,
     };
     try c.out.print("Linked {s} ({s}) to {s}.\n", .{ what, by, try label(c, target.project_id, target.workspace_id) });
 }
@@ -1380,7 +1378,7 @@ fn unlink(c: *Ctx, args: []const [:0]const u8) !void {
         return c.fail("usage: shifty unlink [<project>], or unlink --app <bundle id> [<project>]", .{});
     const pid = if (args.len == 1) (try resolve(c, args[0])).project_id else null;
     const dir = try cwd(c) orelse return c.fail("can't tell which directory this is", .{});
-    const p = try place.resolve(&c.db, c.io, c.arena, dir, null, null);
+    const p = try place.resolve(&c.db, c.io, c.arena, dir, null, null, false);
     const via = p.via orelse return c.fail("nothing links {s} to a project", .{p.root orelse dir});
     const removed = switch (via) {
         .situ => situ: {
@@ -1396,10 +1394,10 @@ fn unlink(c: *Ctx, args: []const [:0]const u8) !void {
         },
         .git => gone(c.db.unlink(integrations.git.provider, integrations.git.kind_remote, p.repo.?.remote.?, pid, c.now.ts)),
         .folder => gone(c.db.unlink(place.folder_provider, place.folder_kind, p.folder.?, pid, c.now.ts)),
-        .app, .keyword => unreachable,
+        .app, .keyword, .ticket => unreachable,
     };
     if (!removed) return c.fail("{s} isn't linked to that project", .{p.folder orelse p.root orelse dir});
-    const after = try place.resolve(&c.db, c.io, c.arena, dir, null, null);
+    const after = try place.resolve(&c.db, c.io, c.arena, dir, null, null, false);
     try c.out.print("Unlinked {s}.", .{p.folder orelse p.root orelse dir});
     if (after.target) |t| try c.out.print(" It's still {s}, through {s}.", .{ try label(c, t.project_id, t.workspace_id), @tagName(after.via.?) });
     try c.out.writeAll("\n");
@@ -1418,17 +1416,26 @@ fn keyword(c: *Ctx, args: []const [:0]const u8) !void {
         if (args.len < 3) return c.fail(how, .{});
         const target = try resolve(c, args[1]);
         const raw = try std.mem.join(c.arena, " ", args[2..]);
-        const word = try place.linkKeyword(&c.db, c.arena, raw, target, c.now.ts) orelse
-            return c.fail("a keyword is 1 to {d} characters on one line", .{place.max_keyword});
-        return c.out.print("Windows titled with \"{s}\" are {s}.\n", .{ word, try label(c, target.project_id, target.workspace_id) });
+        var skipped: usize = 0;
+        const words = try place.linkKeywords(&c.db, c.arena, raw, target, &skipped, c.now.ts);
+        if (words.len == 0) return c.fail("a keyword is 1 to {d} characters on one line", .{place.max_keyword});
+        const name = try label(c, target.project_id, target.workspace_id);
+        for (words) |w| try c.out.print("Windows titled with \"{s}\" are {s}.\n", .{ w, name });
+        if (skipped > 0) try c.out.print("Skipped {d} that can't be keywords (1 to {d} characters).\n", .{ skipped, place.max_keyword });
+        return;
     }
     if (std.mem.eql(u8, args[0], "remove")) {
-        const word = try place.keyword(c.arena, try std.mem.join(c.arena, " ", args[1..])) orelse return c.fail(how, .{});
-        c.db.unlink(place.keyword_provider, place.keyword_kind, word, null, c.now.ts) catch |e| switch (e) {
-            error.NotFound => return c.fail("\"{s}\" isn't a keyword", .{word}),
-            else => return e,
-        };
-        return c.out.print("Removed \"{s}\".\n", .{word});
+        var skipped: usize = 0;
+        const words = try place.keywordList(c.arena, try std.mem.join(c.arena, " ", args[1..]), &skipped);
+        if (words.len == 0) return c.fail(how, .{});
+        for (words) |word| {
+            c.db.unlink(place.keyword_provider, place.keyword_kind, word, null, c.now.ts) catch |e| switch (e) {
+                error.NotFound => return c.fail("\"{s}\" isn't a keyword", .{word}),
+                else => return e,
+            };
+            try c.out.print("Removed \"{s}\".\n", .{word});
+        }
+        return;
     }
     return c.fail(how, .{});
 }
@@ -1442,6 +1449,40 @@ fn listKeywords(c: *Ctx, args: []const [:0]const u8) !void {
         try c.out.print("{s}\t{s}\n", .{ l.external_id, try label(c, l.target.project_id, l.target.workspace_id) });
     }
     if (!any) try c.out.writeAll("No keywords yet; `shifty keyword add <project> <word>`.\n");
+}
+
+fn ticket(c: *Ctx, args: []const [:0]const u8) !void {
+    const how = "usage: shifty ticket add <project>[/<workspace>] <prefix>, or ticket remove <prefix> [<project>]";
+    if (args.len < 2) return c.fail(how, .{});
+    if (std.mem.eql(u8, args[0], "add")) {
+        if (args.len != 3) return c.fail(how, .{});
+        const target = try resolve(c, args[1]);
+        const pre = try place.linkTicketPrefix(&c.db, c.arena, args[2], target, c.now.ts) orelse
+            return c.fail("a ticket prefix is a letter, then 1 to {d} letters, digits, or underscores, like ABC", .{place.max_prefix - 1});
+        return c.out.print("Rex tabs and sessions with a ticket like {s}-123 are {s}.\n", .{ pre, try label(c, target.project_id, target.workspace_id) });
+    }
+    if (std.mem.eql(u8, args[0], "remove")) {
+        if (args.len > 3) return c.fail(how, .{});
+        const pre = try place.ticketPrefix(c.arena, args[1]) orelse return c.fail(how, .{});
+        const pid: ?Uuid = if (args.len == 3) (try resolve(c, args[2])).project_id else null;
+        c.db.unlink(place.ticket_provider, place.ticket_kind, pre, pid, c.now.ts) catch |e| switch (e) {
+            error.NotFound => return c.fail("{s} isn't a ticket prefix{s}", .{ pre, if (pid != null) " of that project" else "" }),
+            else => return e,
+        };
+        return c.out.print("Removed {s}.\n", .{pre});
+    }
+    return c.fail(how, .{});
+}
+
+fn listTickets(c: *Ctx, args: []const [:0]const u8) !void {
+    try noArgs(c, "tickets", args);
+    var any = false;
+    for (try c.db.links(c.arena)) |l| {
+        if (!std.mem.eql(u8, l.provider, place.ticket_provider)) continue;
+        any = true;
+        try c.out.print("{s}\t{s}\n", .{ l.external_id, try label(c, l.target.project_id, l.target.workspace_id) });
+    }
+    if (!any) try c.out.writeAll("No ticket prefixes yet; `shifty ticket add <project> <prefix>`.\n");
 }
 
 fn cwd(c: *Ctx) !?[]const u8 {
@@ -1500,140 +1541,6 @@ fn here(c: *Ctx, args: []const [:0]const u8) !void {
         .term = c.env.get("TERM_PROGRAM") orelse "",
         .dir = d,
     }) catch |e| return c.fail("can't record where you are: {t}", .{e});
-}
-
-// ── Focus ───────────────────────────────────────────────────────────────────
-
-const focusing = store.focus;
-
-/// `shifty focus`: show, set, or end what you're focusing on.
-fn focusCommand(c: *Ctx, args: []const [:0]const u8) !void {
-    if (args.len == 0) return focusStatus(c);
-    const first = args[0];
-    if (args.len == 1) {
-        if (std.meta.stringToEnum(focusing.Outcome, first)) |how| return endFocus(c, how);
-        if (std.mem.eql(u8, first, "drop")) return dropFocus(c);
-    }
-    if (std.mem.eql(u8, first, "detour")) return focusDetour(c, args[1..]);
-
-    var words: std.ArrayList(u8) = .empty;
-    var spec: ?[]const u8 = null;
-    var it: Args = .{ .c = c, .cmd = "focus", .list = args };
-    while (it.next()) |arg| {
-        if (eqlAny(arg, &.{ "-p", "--project" })) {
-            spec = try it.value(arg);
-        } else if (arg.len > 1 and arg[0] == '-') {
-            return it.unexpected(arg);
-        } else {
-            if (words.items.len > 0) try words.append(c.arena, ' ');
-            try words.appendSlice(c.arena, arg);
-        }
-    }
-    const note = std.mem.trim(u8, words.items, " \t\r\n");
-    if (note.len == 0) return c.fail("a focus needs a note: what you mean to work on", .{});
-
-    var project_id: ?Uuid = null;
-    if (spec) |sp| {
-        project_id = (try resolve(c, sp)).project_id;
-    } else if (try c.db.runningEntry(c.arena)) |e| {
-        if (e.kind != .meeting) project_id = e.project_id;
-    }
-
-    const prev = try c.db.currentFocus(c.arena);
-    _ = c.db.startFocus(note, project_id, .switched, c.now.ts) catch |e| switch (e) {
-        error.Conflict => return c.fail("another focus was set at the same moment; try again", .{}),
-        else => return e,
-    };
-    if (prev) |p| try c.out.print("Switched from {s} after {f}.\n", .{ p.note, dur(c.now.ts - p.in_ts) });
-    try c.out.print("Focusing on {s}", .{note});
-    if (project_id) |id| try c.out.print(" ({s})", .{try label(c, id, null)});
-    try c.out.writeAll(".\n");
-}
-
-fn focusStatus(c: *Ctx) !void {
-    const now = c.now.ts;
-    if (try c.db.currentFocusRow(c.arena, now)) |row| {
-        const f = row.focus;
-        try c.out.print("Focusing on {s}", .{f.note});
-        if (f.project_id) |id| try c.out.print(" ({s})", .{try label(c, id, null)});
-        try c.out.print(" since {f}.\n", .{clock(f.in_ts, local.utcOffset(f.in_ts))});
-        if (row.stats.away_since) |away| try c.out.print("Away from it since {f} ({f}).\n", .{ clock(away, c.now.utc_offset_secs), dur(now - away) });
-    } else try c.out.writeAll("No focus set. Set one with `shifty focus <what you mean to work on>`.\n");
-
-    const from = fmt.dayStart(now, c.now.utc_offset_secs);
-    const today = try c.db.focusDay(c.arena, from, from + std.time.s_per_day, now);
-    if (today.day.any()) try c.out.print("Today: {f}.\n", .{today.day});
-}
-
-fn endFocus(c: *Ctx, how: focusing.Outcome) !void {
-    const f = try c.db.currentFocus(c.arena) orelse return c.out.writeAll("No focus set.\n");
-    _ = try c.db.endFocus(how, c.now.ts);
-    switch (how) {
-        .done => try c.out.print("Done with {s} after {f}.\n", .{ f.note, dur(c.now.ts - f.in_ts) }),
-        .switched => try c.out.print("Switched from {s} after {f}.\n", .{ f.note, dur(c.now.ts - f.in_ts) }),
-    }
-}
-
-fn dropFocus(c: *Ctx) !void {
-    const f = try c.db.currentFocus(c.arena) orelse return c.out.writeAll("No focus set.\n");
-    try c.db.deleteFocus(f.id, c.now.ts);
-    try c.out.print("Dropped the focus {s}.\n", .{f.note});
-}
-
-fn focusDetour(c: *Ctx, args: []const [:0]const u8) !void {
-    if (args.len > 1) return c.fail("focus detour: unexpected argument '{s}'", .{args[1]});
-    if (args.len == 1) {
-        const secs = time.parseDuration(args[0]) catch return c.fail("invalid length '{s}'; try 15m or 0:20", .{args[0]});
-        if (secs < focusing.min_detour_secs or secs > focusing.max_detour_secs)
-            return c.fail("the detour cutoff goes from {f} to {f}", .{ dur(focusing.min_detour_secs), dur(focusing.max_detour_secs) });
-        try c.db.setSetting(focusing.detour_setting, try std.fmt.allocPrint(c.arena, "{d}", .{secs}), c.now.ts);
-    }
-    try c.out.print("Time away under {f} is a detour; longer is off focus.\n", .{dur(try c.db.detourSecs(c.arena))});
-}
-
-/// `shifty focuses`: the week's focuses, by day.
-fn listFocuses(c: *Ctx, args: []const [:0]const u8) !void {
-    var day: ?i64 = null;
-    var last = false;
-    var it: Args = .{ .c = c, .cmd = "focuses", .list = args };
-    while (it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--last")) {
-            last = true;
-        } else if (day == null and arg[0] != '-') {
-            day = try parseDay(c, arg);
-        } else return it.unexpected(arg);
-    }
-    var ref = (day orelse fmt.dayStart(c.now.ts, c.now.utc_offset_secs)) + std.time.s_per_day / 2;
-    if (last) ref -= 7 * std.time.s_per_day;
-    const a = c.arena;
-    const first = sheet.weekStart(ref, local.utcOffset(ref), try sheet.weekStartDay(&c.db, a));
-    const days = sheet.weekDays(first, local.utcOffset);
-    const now = c.now.ts;
-    try c.out.print("Focus, week of {f}\n", .{fmt.date(days[0], local.utcOffset(days[0]))});
-
-    const names: Names = try .load(&c.db, a);
-    var week: focusing.Day = .{};
-    for (days[0..7], days[1..8]) |from, to| {
-        if (from > now) break;
-        const d = try c.db.focusDay(a, from, to, now);
-        if (!d.day.any()) continue;
-        week.stats.add(d.day.stats);
-        week.focuses += d.day.focuses;
-        week.done += d.day.done;
-        week.switched += d.day.switched;
-        try c.out.print("\n{f}: {f}\n", .{ fmt.date(from, local.utcOffset(from)), d.day });
-        for (d.focuses) |row| {
-            const f = row.focus;
-            const off = local.utcOffset(f.in_ts);
-            try printSpan(c, @max(f.in_ts, from), if (f.out_ts) |o| @min(o, to) else if (now < to) null else to, off);
-            try c.out.print("  {s: >7}  {s}", .{ try padDur(c, row.stats.on_secs), f.note });
-            if (f.project_id) |id| try c.out.print("  {s}", .{try names.label(a, id, null)});
-            if (f.outcome) |o| if (f.out_ts.? < to) try c.out.print("  ({t})", .{o});
-            try c.out.writeAll("\n");
-        }
-    }
-    if (!week.any()) return c.out.writeAll("\nNo focus set this week.\n");
-    try c.out.print("\nWeek: {f}.\n", .{week});
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
@@ -1756,8 +1663,8 @@ test "isCommand" {
     try testing.expect(isCommand("break"));
     try testing.expect(isCommand("goal"));
     try testing.expect(isCommand("meetings"));
-    try testing.expect(isCommand("focus"));
-    try testing.expect(isCommand("focuses"));
+    try testing.expect(isCommand("ticket"));
+    try testing.expect(!isCommand("focus"));
     try testing.expect(!isCommand("-s"));
     try testing.expect(!isCommand("9am"));
 }

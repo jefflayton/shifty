@@ -161,7 +161,7 @@ pub const Tracker = struct {
         snap.running = try self.db.runningEntry(a);
         snap.today = try self.db.entriesBetween(a, snap.from, now.ts + 1);
         snap.totals = try report.totals(a, snap.names, snap.today, snap.from, now.ts);
-        if (self.dir) |d| snap.here = (try place.resolve(self.db, self.io, a, d, null, null)).target;
+        if (self.dir) |d| snap.here = (try place.resolve(self.db, self.io, a, d, null, null, false)).target;
         // The week is only read with a goal to measure it against.
         if (try sheet.weeklyGoal(self.db, a) != null) {
             const first = sheet.weekStart(now.ts, now.utc_offset_secs, try sheet.weekStartDay(self.db, a));

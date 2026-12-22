@@ -7,6 +7,10 @@
 //! One place can link to several projects (a repo two projects work in).
 //! Then a keyword in the window's title picks, else the one you tracked
 //! most recently, a running timer first.
+//!
+//! A ticket number in the title, like ABC-123 for a Rex session named for
+//! its Jira ticket, beats them all when a project has its prefix (ABC).
+//! The ticket is the label the work takes, prefix or not.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -18,7 +22,7 @@ const git = @import("git.zig");
 
 /// What linked a place to its project. Keep the order: the C API passes it
 /// as a number.
-pub const Via = enum { situ, git, folder, app, keyword };
+pub const Via = enum { situ, git, folder, app, keyword, ticket };
 
 pub const folder_provider = "folder";
 pub const folder_kind = "path";
@@ -26,9 +30,13 @@ pub const app_provider = "app";
 pub const app_kind = "bundle";
 pub const keyword_provider = "keyword";
 pub const keyword_kind = "word";
+pub const ticket_provider = "ticket";
+pub const ticket_kind = "prefix";
 
 /// Keywords longer than this aren't names.
 pub const max_keyword = 64;
+/// Ticket prefixes longer than this aren't Jira's.
+pub const max_prefix = 16;
 
 pub const Place = struct {
     /// The Situ repo or git repo `dir` is in, if any.
@@ -47,6 +55,10 @@ pub const Place = struct {
     /// How many projects it could have been: more than one when a place
     /// links to several.
     choices: usize = 0,
+    /// The ticket number in the title, like ABC-123, uppercase, when
+    /// tickets are looked for; whether or not a project has its prefix.
+    /// `via` is `ticket` when its prefix picked `target`.
+    ticket: ?[]const u8 = null,
 };
 
 /// The project for working in `dir` (an absolute path) in the app with
@@ -55,8 +67,10 @@ pub const Place = struct {
 /// The place's links, most specific first: the Situ repo's, the git
 /// remote's, the nearest linked folder at or above `dir`, then the app's.
 /// A keyword in `title` beats them all, and where both a keyword and the
-/// place link to several projects, the ones both name win.
-pub fn resolve(db: *store.Store, io: Io, arena: Allocator, dir: ?[]const u8, app: ?[]const u8, title: ?[]const u8) store.Error!Place {
+/// place link to several projects, the ones both name win. With `tickets`,
+/// a ticket number in `title` whose prefix a project has beats even a
+/// keyword, which only picks among projects sharing the prefix.
+pub fn resolve(db: *store.Store, io: Io, arena: Allocator, dir: ?[]const u8, app: ?[]const u8, title: ?[]const u8, tickets: bool) store.Error!Place {
     var p: Place = .{};
     var links: []const store.Target = &.{};
     var via: ?Via = null;
@@ -98,6 +112,28 @@ pub fn resolve(db: *store.Store, io: Io, arena: Allocator, dir: ?[]const u8, app
 
     if (title) |t| if (t.len > 0) {
         const named = try keywordsIn(db, arena, t);
+        if (tickets) {
+            const prefixes = try prefixLinks(db, arena);
+            var words = try arena.alloc([]const u8, prefixes.len);
+            for (prefixes, 0..) |l, i| words[i] = l.external_id;
+            if (try ticketIn(arena, t, words)) |ticket| {
+                p.ticket = ticket;
+                const pre = ticket[0..std.mem.lastIndexOfScalar(u8, ticket, '-').?];
+                var claimed: std.ArrayList(store.Target) = .empty;
+                for (prefixes) |l| if (std.mem.eql(u8, l.external_id, pre) and !has(claimed.items, l.target))
+                    try claimed.append(arena, l.target);
+                if (claimed.items.len > 0) {
+                    // A keyword, else the place, picks among projects that
+                    // share the prefix.
+                    var narrowed: std.ArrayList(store.Target) = .empty;
+                    for (claimed.items) |c| for (named) |n| if (eql(n.target, c) and !has(narrowed.items, c))
+                        try narrowed.append(arena, c);
+                    if (narrowed.items.len == 0) for (claimed.items) |c| if (has(links, c))
+                        try narrowed.append(arena, c);
+                    return choose(db, p, if (narrowed.items.len > 0) narrowed.items else claimed.items, .ticket);
+                }
+            }
+        }
         if (named.len > 0) {
             var both: std.ArrayList(Named) = .empty;
             for (named) |n| if (has(links, n.target)) try both.append(arena, n);
@@ -137,6 +173,55 @@ fn keywordsIn(db: *store.Store, arena: Allocator, title: []const u8) store.Error
         }
     }.lessThan);
     return out.items;
+}
+
+/// Every ticket prefix link.
+fn prefixLinks(db: *store.Store, arena: Allocator) store.Error![]const store.Link {
+    var out: std.ArrayList(store.Link) = .empty;
+    for (try db.links(arena)) |l| {
+        if (std.mem.eql(u8, l.provider, ticket_provider) and std.mem.eql(u8, l.kind, ticket_kind))
+            try out.append(arena, l);
+    }
+    return out.items;
+}
+
+/// The first ticket number in `title`, like ABC-123, uppercase: a prefix of
+/// at least two letters and digits (a letter first), a dash, and a number,
+/// as a whole word. It counts written in capitals, as Jira writes them, or
+/// in any case when its prefix is one of `prefixes` (uppercase), so
+/// "abc-123" names a project with prefix ABC but "utf-8" names nothing.
+pub fn ticketIn(arena: Allocator, title: []const u8, prefixes: []const []const u8) Allocator.Error!?[]const u8 {
+    var i: usize = 0;
+    while (i < title.len) : (i += 1) {
+        if (i > 0 and isWordByte(title[i - 1])) continue;
+        if (!std.ascii.isAlphabetic(title[i])) continue;
+        var j = i;
+        while (j < title.len and (std.ascii.isAlphanumeric(title[j]) or title[j] == '_')) j += 1;
+        if (j - i < 2 or j - i > max_prefix or j >= title.len or title[j] != '-') continue;
+        var k = j + 1;
+        while (k < title.len and std.ascii.isDigit(title[k])) k += 1;
+        if (k == j + 1) continue;
+        if (k < title.len and isWordByte(title[k])) continue;
+        const pre = title[i..j];
+        var upper = true;
+        for (pre) |c| if (std.ascii.isLower(c)) {
+            upper = false;
+        };
+        const ticket = try std.ascii.allocUpperString(arena, title[i..k]);
+        if (upper) return ticket;
+        for (prefixes) |known| if (std.mem.eql(u8, known, ticket[0 .. j - i])) return ticket;
+    }
+    return null;
+}
+
+/// `raw` as a ticket prefix is kept: trimmed, uppercase, without a dash at
+/// the end ("abc-" is ABC). Null if it can't be one: a letter, then 1 to 15
+/// letters, digits, or underscores.
+pub fn ticketPrefix(arena: Allocator, raw: []const u8) Allocator.Error!?[]const u8 {
+    const word = std.mem.trimEnd(u8, std.mem.trim(u8, raw, " \t\r\n"), "-");
+    if (word.len < 2 or word.len > max_prefix or !std.ascii.isAlphabetic(word[0])) return null;
+    for (word) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return null;
+    return try std.ascii.allocUpperString(arena, word);
 }
 
 fn has(set: []const store.Target, t: store.Target) bool {
@@ -234,6 +319,27 @@ pub fn keyword(arena: Allocator, raw: []const u8) Allocator.Error!?[]const u8 {
     return try std.ascii.allocLowerString(arena, word);
 }
 
+/// The keywords in `raw`, a list pasted in: one a line, or split at
+/// commas, each as `keyword` keeps it, once. `skipped` counts the pieces
+/// that can't be one (too long, say); blank ones don't count.
+pub fn keywordList(arena: Allocator, raw: []const u8, skipped: *usize) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    skipped.* = 0;
+    var pieces = std.mem.tokenizeAny(u8, raw, ",\r\n");
+    while (pieces.next()) |piece| {
+        if (std.mem.trim(u8, piece, " \t").len == 0) continue;
+        const word = try keyword(arena, piece) orelse {
+            skipped.* += 1;
+            continue;
+        };
+        const dup = for (out.items) |w| {
+            if (std.mem.eql(u8, w, word)) break true;
+        } else false;
+        if (!dup) try out.append(arena, word);
+    }
+    return out.items;
+}
+
 pub const LinkError = store.Error || Allocator.Error || error{NoWorkspaceId};
 
 /// Links the place `dir` is in to `target`, by the sturdiest id it has: its
@@ -272,6 +378,23 @@ pub fn linkKeyword(db: *store.Store, arena: Allocator, raw: []const u8, target: 
     return word;
 }
 
+/// Links each keyword in `raw` (see `keywordList`) to `target`. Returns
+/// the keywords as kept; `skipped` counts the pieces that can't be one.
+pub fn linkKeywords(db: *store.Store, arena: Allocator, raw: []const u8, target: store.Target, skipped: *usize, now: i64) store.Error![]const []const u8 {
+    const words = try keywordList(arena, raw, skipped);
+    for (words) |w| try db.link(keyword_provider, keyword_kind, w, target, now);
+    return words;
+}
+
+/// Links a ticket prefix (see `ticketPrefix`) to `target`: a ticket with
+/// that prefix in a Rex tab or session is that project's. Returns the
+/// prefix as kept, or null if `raw` can't be one.
+pub fn linkTicketPrefix(db: *store.Store, arena: Allocator, raw: []const u8, target: store.Target, now: i64) store.Error!?[]const u8 {
+    const pre = try ticketPrefix(arena, raw) orelse return null;
+    try db.link(ticket_provider, ticket_kind, pre, target, now);
+    return pre;
+}
+
 const testing = std.testing;
 
 test "resolve / linkDir - remote, folder, app, nothing" {
@@ -298,7 +421,7 @@ test "resolve / linkDir - remote, folder, app, nothing" {
     const local_b = try std.fs.path.join(a, &.{ top, "local/a/b" });
 
     // Nothing linked: the repo is known, the project isn't.
-    var p = try resolve(&db, io, a, web_src, "com.example.editor", null);
+    var p = try resolve(&db, io, a, web_src, "com.example.editor", null, false);
     try testing.expectEqual(null, p.target);
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ top, "web" }), p.root.?);
 
@@ -306,21 +429,21 @@ test "resolve / linkDir - remote, folder, app, nothing" {
     try testing.expectEqual(Via.folder, try linkDir(&db, io, a, local_b, .{ .project_id = notes }, 1));
     try linkApp(&db, "com.example.chat", .{ .project_id = chat }, 1);
 
-    p = try resolve(&db, io, a, web_src, "com.example.chat", null);
+    p = try resolve(&db, io, a, web_src, "com.example.chat", null, false);
     try testing.expectEqual(Via.git, p.via.?);
     try testing.expect(p.target.?.project_id.eql(web));
 
     // A repo without a remote links by its top, from anywhere inside.
-    p = try resolve(&db, io, a, try std.fs.path.join(a, &.{ top, "local/a" }), null, null);
+    p = try resolve(&db, io, a, try std.fs.path.join(a, &.{ top, "local/a" }), null, null, false);
     try testing.expectEqual(Via.folder, p.via.?);
     try testing.expect(p.target.?.project_id.eql(notes));
     try testing.expectEqualStrings(try std.fs.path.join(a, &.{ top, "local" }), p.folder.?);
 
     // No directory, or one nothing links: the app decides.
-    p = try resolve(&db, io, a, null, "com.example.chat", null);
+    p = try resolve(&db, io, a, null, "com.example.chat", null, false);
     try testing.expectEqual(Via.app, p.via.?);
     try testing.expect(p.target.?.project_id.eql(chat));
-    p = try resolve(&db, io, a, null, "com.example.browser", null);
+    p = try resolve(&db, io, a, null, "com.example.browser", null, false);
     try testing.expectEqual(null, p.target);
 }
 
@@ -343,10 +466,10 @@ test "resolve - a linked Situ repo beats its git remote" {
     const r = try std.fs.path.join(a, &.{ base, ".zig-cache/tmp", &tmp.sub_path, "r" });
 
     try db.link(git.provider, git.kind_remote, "h/o/r", .{ .project_id = other }, 0);
-    try testing.expect((try resolve(&db, io, a, r, null, null)).target.?.project_id.eql(other));
+    try testing.expect((try resolve(&db, io, a, r, null, null, false)).target.?.project_id.eql(other));
 
     try testing.expectEqual(Via.situ, try linkDir(&db, io, a, r, .{ .project_id = web }, 1));
-    const p = try resolve(&db, io, a, r, null, null);
+    const p = try resolve(&db, io, a, r, null, null, false);
     try testing.expectEqual(Via.situ, p.via.?);
     try testing.expect(p.target.?.project_id.eql(web));
 }
@@ -371,24 +494,24 @@ test "resolve - a repo two projects share: the last tracked, a running one first
     // Linking it to a second project keeps the first.
     try testing.expectEqual(Via.git, try linkDir(&db, io, a, lib, .{ .project_id = core }, 1));
     try testing.expectEqual(Via.git, try linkDir(&db, io, a, lib, .{ .project_id = app }, 2));
-    var p = try resolve(&db, io, a, lib, null, null);
+    var p = try resolve(&db, io, a, lib, null, null, false);
     try testing.expectEqual(2, p.choices);
     // Neither tracked yet: the first linked.
     try testing.expect(p.target.?.project_id.eql(core));
 
     _ = try db.startEntry(.{ .project_id = app, .source = .cli }, .{ .ts = 100, .utc_offset_secs = 0, .tz = null });
     _ = try db.stopEntry(200);
-    p = try resolve(&db, io, a, lib, null, null);
+    p = try resolve(&db, io, a, lib, null, null, false);
     try testing.expect(p.target.?.project_id.eql(app));
 
     // Running beats any stopped one, however late.
     _ = try db.startEntry(.{ .project_id = core, .source = .cli }, .{ .ts = 300, .utc_offset_secs = 0, .tz = null });
-    p = try resolve(&db, io, a, lib, null, null);
+    p = try resolve(&db, io, a, lib, null, null, false);
     try testing.expect(p.target.?.project_id.eql(core));
 
     // Unlinking one project leaves the other.
     try db.unlink(git.provider, git.kind_remote, "github.com/o/lib", core, 400);
-    p = try resolve(&db, io, a, lib, null, null);
+    p = try resolve(&db, io, a, lib, null, null, false);
     try testing.expectEqual(1, p.choices);
     try testing.expect(p.target.?.project_id.eql(app));
 }
@@ -412,28 +535,102 @@ test "resolve - a keyword in the title wins, and picks among a shared repo's" {
     _ = try db.startEntry(.{ .project_id = core, .source = .cli }, .{ .ts = 10, .utc_offset_secs = 0, .tz = null });
 
     // Without a keyword, the running project.
-    var p = try resolve(&db, io, a, "/dev/lib/src", "com.superlogical.rex", "shy-orchard — zsh");
+    var p = try resolve(&db, io, a, "/dev/lib/src", "com.superlogical.rex", "shy-orchard — zsh", false);
     try testing.expect(p.target.?.project_id.eql(core));
     try testing.expectEqual(Via.folder, p.via.?);
 
     // A Rex session named for the project.
-    p = try resolve(&db, io, a, "/dev/lib/src", "com.superlogical.rex", "Store Galore — nvim");
+    p = try resolve(&db, io, a, "/dev/lib/src", "com.superlogical.rex", "Store Galore — nvim", false);
     try testing.expectEqual(Via.keyword, p.via.?);
     try testing.expect(p.target.?.project_id.eql(app));
     try testing.expectEqualStrings("store galore", p.keyword.?);
     try testing.expectEqualStrings("/dev/lib", p.folder.?);
 
     // Not a word of a longer one.
-    p = try resolve(&db, io, a, null, "com.superlogical.rex", "footnotes — zsh");
+    p = try resolve(&db, io, a, null, "com.superlogical.rex", "footnotes — zsh", false);
     try testing.expectEqual(null, p.target);
 
     // Two keywords: the one the place also links to.
-    p = try resolve(&db, io, a, "/dev/lib", null, "notes for store galore");
+    p = try resolve(&db, io, a, "/dev/lib", null, "notes for store galore", false);
     try testing.expect(p.target.?.project_id.eql(app));
     // Nowhere linked: the keyword alone.
-    p = try resolve(&db, io, a, "/tmp", null, "Notes");
+    p = try resolve(&db, io, a, "/tmp", null, "Notes", false);
     try testing.expect(p.target.?.project_id.eql(notes));
     try testing.expectEqual(Via.keyword, p.via.?);
+}
+
+test "resolve - a ticket's prefix picks its project, and beats a keyword" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = testing.io;
+    var db: store.Store = try .open(io, ":memory:");
+    defer db.deinit();
+    const docs = try db.createProject(.{ .name = "documents" }, 0);
+    const mover = try db.createProject(.{ .name = "tag mover" }, 0);
+    const labor = try db.createProject(.{ .name = "labornet" }, 0);
+    _ = try linkKeyword(&db, a, "docs", .{ .project_id = docs }, 1);
+    _ = try linkKeyword(&db, a, "api-tagdd-mover", .{ .project_id = mover }, 1);
+    try testing.expectEqualStrings("RD", (try linkTicketPrefix(&db, a, " rd- ", .{ .project_id = docs }, 1)).?);
+    _ = try linkTicketPrefix(&db, a, "RD", .{ .project_id = mover }, 1);
+    _ = try linkTicketPrefix(&db, a, "LN", .{ .project_id = labor }, 1);
+    try testing.expectEqual(null, try linkTicketPrefix(&db, a, "1AB", .{ .project_id = labor }, 1));
+
+    // A ticket whose prefix one project has: that project, over a keyword.
+    var p = try resolve(&db, io, a, null, "com.superlogical.rex", "LN-42 docs", true);
+    try testing.expectEqual(Via.ticket, p.via.?);
+    try testing.expect(p.target.?.project_id.eql(labor));
+    try testing.expectEqualStrings("LN-42", p.ticket.?);
+
+    // Without tickets looked for, the keyword, and no ticket.
+    p = try resolve(&db, io, a, null, "com.superlogical.rex", "LN-42 docs", false);
+    try testing.expectEqual(Via.keyword, p.via.?);
+    try testing.expectEqual(null, p.ticket);
+
+    // A prefix two projects share: a keyword picks among them.
+    p = try resolve(&db, io, a, null, "com.superlogical.rex", "api-tagdd-mover rd-7", true);
+    try testing.expectEqual(Via.ticket, p.via.?);
+    try testing.expect(p.target.?.project_id.eql(mover));
+    try testing.expectEqualStrings("RD-7", p.ticket.?);
+
+    // A ticket no project claims: the keyword picks, and the ticket is
+    // still the label.
+    p = try resolve(&db, io, a, null, "com.superlogical.rex", "ZZ-1 docs", true);
+    try testing.expectEqual(Via.keyword, p.via.?);
+    try testing.expect(p.target.?.project_id.eql(docs));
+    try testing.expectEqualStrings("ZZ-1", p.ticket.?);
+}
+
+test "ticketIn - capitals, or a known prefix in any case" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try testing.expectEqualStrings("ABC-123", (try ticketIn(a, "ABC-123", &.{})).?);
+    try testing.expectEqualStrings("ABC-123", (try ticketIn(a, "fix: ABC-123 — zsh", &.{})).?);
+    try testing.expectEqualStrings("RELO2-9", (try ticketIn(a, "[RELO2-9] docs", &.{})).?);
+    try testing.expectEqualStrings("ABC-123", (try ticketIn(a, "abc-123", &.{"ABC"})).?);
+    try testing.expectEqual(null, try ticketIn(a, "abc-123", &.{}));
+    try testing.expectEqual(null, try ticketIn(a, "utf-8", &.{"ABC"}));
+    try testing.expectEqual(null, try ticketIn(a, "api-docs", &.{}));
+    try testing.expectEqual(null, try ticketIn(a, "A-1", &.{}));
+    try testing.expectEqual(null, try ticketIn(a, "XABC-12x", &.{}));
+    try testing.expectEqual(null, try ticketIn(a, "ABC-", &.{}));
+    try testing.expectEqual(null, try ticketIn(a, "my_ABC-1", &.{}));
+}
+
+test "keywordList - one a line or split at commas, each once" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var skipped: usize = 0;
+    const long = "x" ** (max_keyword + 1);
+    const words = try keywordList(a, "docs, API-Docs\n api-documents\r\n\n,docs, stand up," ++ long, &skipped);
+    try testing.expectEqual(4, words.len);
+    try testing.expectEqualStrings("docs", words[0]);
+    try testing.expectEqualStrings("api-docs", words[1]);
+    try testing.expectEqualStrings("api-documents", words[2]);
+    try testing.expectEqualStrings("stand up", words[3]);
+    try testing.expectEqual(1, skipped);
 }
 
 test "titleHas - whole words, any case" {

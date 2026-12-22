@@ -33,6 +33,10 @@ const PlaceJson = struct {
     choices: usize,
     /// Whether there's a Situ repo here with ids to link by.
     situ: bool,
+    /// The ticket number in the title, like ABC-123, when tickets were
+    /// looked for and there's one; `via` is `ticket` when its prefix picked
+    /// the project.
+    ticket: ?[]const u8,
 };
 
 fn writeJson(value: anytype, out: *?[*]u8, len: *usize) Result {
@@ -44,13 +48,14 @@ fn writeJson(value: anytype, out: *?[*]u8, len: *usize) Result {
 
 /// Writes the place for `dir` (absolute) in the app `bundle_id`, whose
 /// window is titled `title`, any possibly null, as UTF-8 JSON; release it
-/// with `shifty_free`.
-export fn shifty_place_json(h: *Handle, dir: ?[*:0]const u8, bundle_id: ?[*:0]const u8, title: ?[*:0]const u8, out: *?[*]u8, len: *usize) Result {
+/// with `shifty_free`. `tickets` nonzero looks for a ticket number in the
+/// title too.
+export fn shifty_place_json(h: *Handle, dir: ?[*:0]const u8, bundle_id: ?[*:0]const u8, title: ?[*:0]const u8, tickets: i32, out: *?[*]u8, len: *usize) Result {
     out.* = null;
     len.* = 0;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const p = place.resolve(&h.store, h.threaded.io(), arena.allocator(), sffi.optStr(dir), sffi.optStr(bundle_id), sffi.optStr(title)) catch |e| return sffi.result(e);
+    const p = place.resolve(&h.store, h.threaded.io(), arena.allocator(), sffi.optStr(dir), sffi.optStr(bundle_id), sffi.optStr(title), tickets != 0) catch |e| return sffi.result(e);
     return writeJson(PlaceJson{
         .via = p.via,
         .project_id = if (p.target) |t| t.project_id else null,
@@ -61,6 +66,7 @@ export fn shifty_place_json(h: *Handle, dir: ?[*:0]const u8, bundle_id: ?[*:0]co
         .keyword = p.keyword,
         .choices = p.choices,
         .situ = if (p.marker) |m| m.project_id != null else false,
+        .ticket = p.ticket,
     }, out, len);
 }
 
@@ -92,6 +98,29 @@ export fn shifty_link_keyword(h: *Handle, word: [*:0]const u8, project_id: Id, w
     defer arena.deinit();
     const target: store.Target = .{ .project_id = sffi.id(project_id), .workspace_id = sffi.optId(workspace_id) };
     const kept = place.linkKeyword(&h.store, arena.allocator(), std.mem.span(word), target, now) catch |e| return sffi.result(e);
+    return if (kept == null) .mismatch else .ok;
+}
+
+/// Links every keyword in `text`, a list pasted in (one a line, or split at
+/// commas), to a project. `added` is how many it kept, `skipped` how many
+/// couldn't be keywords. Mismatch if none could.
+export fn shifty_link_keywords(h: *Handle, text: [*:0]const u8, project_id: Id, workspace_id: ?*const Id, now: i64, added: *usize, skipped: *usize) Result {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const target: store.Target = .{ .project_id = sffi.id(project_id), .workspace_id = sffi.optId(workspace_id) };
+    const words = place.linkKeywords(&h.store, arena.allocator(), std.mem.span(text), target, skipped, now) catch |e| return sffi.result(e);
+    added.* = words.len;
+    return if (words.len == 0) .mismatch else .ok;
+}
+
+/// Links a ticket prefix (kept uppercase, like ABC) to a project: a ticket
+/// with it in a Rex tab or session is that project's. Mismatch if it can't
+/// be one.
+export fn shifty_link_ticket_prefix(h: *Handle, prefix: [*:0]const u8, project_id: Id, workspace_id: ?*const Id, now: i64) Result {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const target: store.Target = .{ .project_id = sffi.id(project_id), .workspace_id = sffi.optId(workspace_id) };
+    const kept = place.linkTicketPrefix(&h.store, arena.allocator(), std.mem.span(prefix), target, now) catch |e| return sffi.result(e);
     return if (kept == null) .mismatch else .ok;
 }
 
@@ -204,7 +233,7 @@ test "C API - place, link, unlink" {
 
     var out: ?[*]u8 = null;
     var len: usize = 0;
-    try testing.expectEqual(Result.ok, shifty_place_json(h, null, "com.example.chat", null, &out, &len));
+    try testing.expectEqual(Result.ok, shifty_place_json(h, null, "com.example.chat", null, 0, &out, &len));
     const json = out.?[0..len];
     defer sffi.shifty_free(out, len);
     try testing.expect(std.mem.indexOf(u8, json, "\"via\":\"app\"") != null);
@@ -220,7 +249,7 @@ test "C API - place, link, unlink" {
     try testing.expectEqual(Result.mismatch, shifty_link_keyword(h, "  ", pid, null, 2));
     var out3: ?[*]u8 = null;
     var len3: usize = 0;
-    try testing.expectEqual(Result.ok, shifty_place_json(h, null, null, "Team chat", &out3, &len3));
+    try testing.expectEqual(Result.ok, shifty_place_json(h, null, null, "Team chat", 0, &out3, &len3));
     const kw = out3.?[0..len3];
     defer sffi.shifty_free(out3, len3);
     try testing.expect(std.mem.indexOf(u8, kw, "\"via\":\"keyword\"") != null);

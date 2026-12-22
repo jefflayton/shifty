@@ -45,7 +45,7 @@ test "open - creates parent dirs, migrates once, keeps replica id" {
     var stmt = try b.db.prepare("PRAGMA user_version");
     defer stmt.deinit();
     try testing.expect(try stmt.step());
-    try testing.expectEqual(12, stmt.int(0));
+    try testing.expectEqual(13, stmt.int(0));
 }
 
 test "open - lunch alarms migration keeps existing rules" {
@@ -1519,145 +1519,6 @@ test "organizations - create, edit, move a project, delete" {
     for (try s.projects(a)) |p| try testing.expect(p.organization_id.?.eql(personal));
 }
 
-test "focus - set, switch, end, list, and a day's sum" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var s: Store = try .open(io, ":memory:");
-    defer s.deinit();
-    const m = 60;
-
-    const billing = try s.createProject(.{ .name = "Billing" }, 0);
-    const ops = try s.createProject(.{ .name = "Ops" }, 0);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    try testing.expectError(error.Conflict, s.startFocus("  ", billing, .switched, 0));
-
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
-    const first = try s.startFocus("  billing export ", billing, .switched, 0);
-    try testing.expectEqualStrings("billing export", (try s.currentFocus(a)).?.note);
-
-    // A 10m detour, then back.
-    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(50 * m));
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(60 * m));
-    const row = (try s.currentFocusRow(a, 90 * m)).?;
-    try testing.expectEqual(80 * m, row.stats.on_secs);
-    try testing.expectEqual(1, row.stats.detours);
-    try testing.expectEqual(null, row.stats.away_since);
-
-    // Away for a while, now.
-    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(90 * m));
-    try testing.expectEqual(90 * m, (try s.currentFocusRow(a, 120 * m)).?.stats.away_since.?);
-
-    // Setting another ends the first as switched.
-    const second = try s.startFocus("ops runbook", ops, .switched, 120 * m);
-    const ended = (try s.focusesBetween(a, 0, 200 * m));
-    try testing.expectEqual(2, ended.len);
-    try testing.expect(ended[0].id.eql(first));
-    try testing.expectEqual(store.focus.Outcome.switched, ended[0].outcome.?);
-    try testing.expectEqual(120 * m, ended[0].out_ts.?);
-
-    try testing.expect((try s.endFocus(.done, 150 * m)).?.eql(second));
-    try testing.expectEqual(null, try s.endFocus(.done, 151 * m));
-
-    const d = try s.focusDay(a, 0, 24 * 60 * m, 160 * m);
-    try testing.expectEqual(store.focus.default_detour_secs, d.detour_secs);
-    try testing.expectEqual(2, d.focuses.len);
-    try testing.expectEqual(1, d.day.done);
-    try testing.expectEqual(1, d.day.switched);
-    // 110m on billing (less the detour) and 30m on ops for the runbook.
-    try testing.expectEqual(80 * m + 30 * m, d.day.stats.on_secs);
-    try testing.expectEqual(30 * m, d.day.stats.off_secs);
-
-    // A longer cutoff makes the half hour away a detour.
-    try s.setSetting(store.focus.detour_setting, "3600", 0);
-    try testing.expectEqual(3600, try s.detourSecs(a));
-    const d2 = try s.focusDay(a, 0, 24 * 60 * m, 160 * m);
-    try testing.expectEqual(2, d2.day.stats.detours);
-    try testing.expectEqual(0, d2.day.stats.off_secs);
-}
-
-test "focus - a break ends it as switched" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var s: Store = try .open(io, ":memory:");
-    defer s.deinit();
-
-    const web = try s.createProject(.{ .name = "Web" }, 0);
-    const shift_id = try s.startShift(8 * h, at(9 * h));
-
-    // Start Break ends it where the break began.
-    const first = try s.startFocus("ship it", web, .switched, 9 * h);
-    _ = try s.startBreak(10 * h);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    const ended = (try s.recentFocuses(a, 1))[0];
-    try testing.expect(ended.id.eql(first));
-    try testing.expectEqual(10 * h, ended.out_ts.?);
-    try testing.expectEqual(store.focus.Outcome.switched, ended.outcome.?);
-
-    // One set during the break stays, and so does one past an older break.
-    _ = try s.startFocus("read docs", web, .switched, 10 * h + 60);
-    _ = try s.endBreak(10 * h + 900);
-    try testing.expect(try s.currentFocus(a) != null);
-    try testing.expectEqual(null, try s.stopForBreaks(a, 11 * h));
-    try testing.expect(try s.currentFocus(a) != null);
-
-    // A break the app saves running ends it too, and a focus set after
-    // it began stays on later saves.
-    const app_break: core.Uuid = .v7(io);
-    try s.putBreak(app_break, shift_id, 11 * h, null, 11 * h);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    _ = try s.startFocus("after the break", web, .switched, 11 * h + 60);
-    try s.putBreak(app_break, shift_id, 11 * h, null, 11 * h + 120);
-    try testing.expect(try s.currentFocus(a) != null);
-    try s.putBreak(app_break, shift_id, 11 * h, 11 * h + 900, 11 * h + 900);
-
-    // A planned break ends it once it begins, timer or not.
-    _ = try s.addBreak(shift_id, 12 * h, 13 * h, 11 * h + 900);
-    try testing.expectEqual(null, try s.stopForBreaks(a, 11 * h + 1800));
-    try testing.expect(try s.currentFocus(a) != null);
-    _ = try s.stopForBreaks(a, 12 * h + 60);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    try testing.expectEqual(12 * h, (try s.recentFocuses(a, 1))[0].out_ts.?);
-}
-
-test "focus - recent, edit, and delete" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var s: Store = try .open(io, ":memory:");
-    defer s.deinit();
-
-    const p = try s.createProject(.{ .name = "Billing" }, 0);
-    _ = try s.startFocus("billing export", p, .switched, 10);
-    _ = try s.startFocus("Write tests", null, .switched, 20);
-    _ = try s.startFocus("release notes", null, .switched, 30);
-    _ = try s.endFocus(.done, 40);
-    _ = try s.startFocus("Billing Export", p, .switched, 50);
-
-    // The open one, and the done one, aren't offered; one per note.
-    const recent = try s.recentFocuses(a, 5);
-    try testing.expectEqual(1, recent.len);
-    try testing.expectEqualStrings("Write tests", recent[0].note);
-
-    const current = (try s.currentFocus(a)).?;
-    try s.editFocus(current.id, "billing export v2", null, .done, 60);
-    const edited = (try s.currentFocus(a)).?;
-    try testing.expectEqualStrings("billing export v2", edited.note);
-    try testing.expectEqual(null, edited.project_id);
-    // Still open: an outcome only goes on one that ended.
-    try testing.expectEqual(null, edited.outcome);
-
-    try s.editFocus(recent[0].id, "Write tests", null, .done, 60);
-    try testing.expectEqual(store.focus.Outcome.done, (try s.focusesBetween(a, 20, 21))[0].outcome.?);
-
-    try s.deleteFocus(current.id, 70);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    try testing.expectError(error.NotFound, s.deleteFocus(current.id, 71));
-    try testing.expectError(error.NotFound, s.editFocus(current.id, "x", null, null, 72));
-}
-
-/// Each entry's label overlapping `[from, to)`, oldest first, "-" for none.
 fn labels(s: *Store, a: std.mem.Allocator, from: i64, to: i64) ![]const []const u8 {
     const rows = try s.entriesBetween(a, from, to);
     const out = try a.alloc([]const u8, rows.len);
@@ -1670,7 +1531,7 @@ fn expectLabels(want: []const []const u8, got: []const []const u8) !void {
     for (want, got) |w, g| try testing.expectEqualStrings(w, g);
 }
 
-test "focus - labels the work it's on" {
+test "tickets - label the work they're on, never a typed label" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -1681,117 +1542,77 @@ test "focus - labels the work it's on" {
     const billing = try s.createProject(.{ .name = "Billing" }, 0);
     const ops = try s.createProject(.{ .name = "Ops" }, 0);
 
-    // The time before the focus keeps no label; from it on, its note.
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
-    const set = try s.startFocus("export", billing, .switched, 30 * m);
-    try expectLabels(&.{ "-", "export" }, try labels(&s, a, 0, 100 * m));
-    try testing.expect((try s.runningEntry(a)).?.focus_id.?.eql(set));
+    // Nothing running: nothing to label.
+    try testing.expect(!try s.labelRunning("ABC-1", 0, 0));
 
-    // A detour to another project isn't labeled; back on it, it is.
-    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(40 * m));
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(45 * m));
-    try expectLabels(&.{ "-", "export", "-", "export" }, try labels(&s, a, 0, 100 * m));
+    // A timer started from a ticket's tab takes it as its label.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .ticket = "ABC-1" }, at(0));
+    try expectLabels(&.{"ABC-1"}, try labels(&s, a, 0, 100 * m));
+    try testing.expectEqualStrings("ABC-1", (try s.runningEntry(a)).?.ticket.?);
+    // The same ticket again changes nothing.
+    try testing.expect(!try s.labelRunning("ABC-1", 10 * m, 10 * m));
 
-    // Renaming the focus renames what it labeled, but not a label changed
-    // by hand.
-    const first = (try s.entriesBetween(a, 30 * m, 31 * m))[0];
-    try s.setEntryNote(first.id, "by hand", 46 * m);
-    try s.editFocus(set, "export v2", billing, null, 50 * m);
-    try expectLabels(&.{ "-", "by hand", "-", "export v2" }, try labels(&s, a, 0, 100 * m));
+    // Another ticket splits the work where you moved to it.
+    try testing.expect(try s.labelRunning("ABC-2", 20 * m, 21 * m));
+    try expectLabels(&.{ "ABC-1", "ABC-2" }, try labels(&s, a, 0, 100 * m));
+    try testing.expectEqual(20 * m, (try s.entriesBetween(a, 0, 100 * m))[0].out_ts.?);
 
-    // Ending it stops labeling from then on.
-    _ = try s.endFocus(.done, 60 * m);
-    try expectLabels(&.{ "-", "by hand", "-", "export v2", "-" }, try labels(&s, a, 0, 100 * m));
+    // A label typed over the ticket stays, and the work doesn't split.
+    try s.setEntryNote((try s.runningEntry(a)).?.id, "by hand", 25 * m);
+    try testing.expect(!try s.labelRunning("ABC-3", 30 * m, 30 * m));
+    try expectLabels(&.{ "ABC-1", "by hand" }, try labels(&s, a, 0, 100 * m));
 
-    // A label typed by hand on the running timer stays, and it doesn't split.
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .note = "mine" }, at(70 * m));
-    _ = try s.startFocus("other", billing, .switched, 80 * m);
-    try expectLabels(&.{"mine"}, try labels(&s, a, 70 * m, 100 * m));
+    // A typed note beats the ticket a timer starts with.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar, .note = "mine", .ticket = "OPS-9" }, at(40 * m));
+    try expectLabels(&.{"mine"}, try labels(&s, a, 40 * m, 100 * m));
+    try testing.expectEqual(null, (try s.runningEntry(a)).?.ticket);
 
-    // A timer started just before takes the focus whole, without a sliver.
-    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(90 * m));
-    _ = try s.startFocus("runbook", ops, .switched, 90 * m + 30);
-    try expectLabels(&.{"runbook"}, try labels(&s, a, 90 * m, 100 * m));
+    // No label at all: the ticket fills it. Just started: no sliver.
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar }, at(50 * m));
+    try testing.expect(try s.labelRunning("OPS-9", 50 * m + 30, 51 * m));
+    try expectLabels(&.{"OPS-9"}, try labels(&s, a, 50 * m, 100 * m));
 
-    // A focus on no project labels any work. Forgetting it takes back its
-    // labels.
-    const any = try s.startFocus("cleanup", null, .switched, 100 * m);
-    try expectLabels(&.{ "runbook", "cleanup" }, try labels(&s, a, 90 * m, 200 * m));
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(110 * m));
-    try expectLabels(&.{ "runbook", "cleanup", "cleanup" }, try labels(&s, a, 90 * m, 200 * m));
-    try s.deleteFocus(any, 120 * m);
-    try expectLabels(&.{ "runbook", "-", "-" }, try labels(&s, a, 90 * m, 200 * m));
+    // A meeting keeps its title, and never takes a ticket.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .kind = .meeting, .note = "Standup", .ticket = "ABC-4" }, at(60 * m));
+    try testing.expect(!try s.labelRunning("ABC-4", 70 * m, 70 * m));
+    try expectLabels(&.{"Standup"}, try labels(&s, a, 60 * m, 100 * m));
 
-    // An unassigned timer given the focus's project takes its label.
-    _ = try s.startFocus("export", billing, .switched, 130 * m);
-    const loose = try s.startEntry(.{ .source = .menubar }, at(140 * m));
-    try expectLabels(&.{"-"}, try labels(&s, a, 140 * m, 200 * m));
-    try s.editEntry(loose, .{ .project_id = billing, .workspace_id = null, .in_ts = 140 * m, .out_ts = null, .note = null }, 145 * m);
-    try expectLabels(&.{"export"}, try labels(&s, a, 140 * m, 200 * m));
-
-    // A meeting keeps its title.
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .kind = .meeting, .note = "Standup" }, at(150 * m));
-    try expectLabels(&.{"Standup"}, try labels(&s, a, 150 * m, 200 * m));
+    try testing.expectError(error.Conflict, s.labelRunning("  ", 80 * m, 80 * m));
 }
 
-test "focus - a break ends its labels where it began" {
+test "open - focus labels stay as they read once focus is gone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    var s: Store = try .open(io, ":memory:");
+    var tmp: TmpDb = try .init();
+    defer tmp.deinit();
+
+    // A database as migration 0012 left it, with work a focus labeled.
+    std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(tmp.path).?) catch {};
+    const db: store.sqlite.Db = try .open(tmp.path);
+    inline for (.{ "0001_init", "0002_lunch_alarms", "0003_break_presets", "0004_link_deletes", "0005_break_icons", "0006_shared_links", "0007_meetings", "0008_break_days", "0009_organizations", "0010_focus", "0011_meeting_layers", "0012_focus_labels" }) |m|
+        try db.execScript(@embedFile("migrations/" ++ m ++ ".sql"));
+    try db.execScript("PRAGMA user_version = 12");
+    try db.execScript(
+        \\INSERT INTO projects (id, name, created_ts, updated_ts)
+        \\VALUES (x'0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a', 'web', 1, 1);
+        \\INSERT INTO focuses (id, note, project_id, in_ts, out_ts, outcome, created_ts, updated_ts)
+        \\VALUES (x'0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f', 'export', x'0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a', 100, 300, 'done', 1, 1);
+        \\INSERT INTO entries (id, project_id, in_ts, utc_offset_secs, out_ts, source, note, focus_id, created_ts, updated_ts)
+        \\VALUES (x'01010101010101010101010101010101', x'0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a', 100, 0, 200, 'menubar', 'export', x'0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f', 1, 1),
+        \\       (x'02020202020202020202020202020202', x'0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a', 200, 0, 300, 'menubar', 'typed', NULL, 1, 1);
+        \\INSERT INTO settings (key, value, updated_ts) VALUES ('focus_detour_secs', '600', 1);
+    );
+    db.close();
+
+    var s: Store = try .open(io, tmp.path);
     defer s.deinit();
-    const m = 60;
-
-    const billing = try s.createProject(.{ .name = "Billing" }, 0);
-    _ = try s.startShift(8 * 60 * m, at(0));
-    _ = try s.startFocus("export", billing, .switched, 0);
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(10 * m));
-    try expectLabels(&.{"export"}, try labels(&s, a, 0, 100 * m));
-    _ = try s.startBreak(30 * m);
-    try testing.expectEqual(null, try s.currentFocus(a));
-    // Work after the break isn't labeled by the focus it ended.
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(40 * m));
-    try expectLabels(&.{ "export", "-" }, try labels(&s, a, 0, 100 * m));
-}
-
-test "focus - edit its times" {
-    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var s: Store = try .open(io, ":memory:");
-    defer s.deinit();
-    const m = 60;
-
-    const billing = try s.createProject(.{ .name = "Billing" }, 0);
-    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar }, at(0));
-    const first = try s.startFocus("billing export", billing, .switched, 30 * m);
-    _ = try s.endFocus(.done, 60 * m);
-    const second = try s.startFocus("ops runbook", null, .switched, 90 * m);
-
-    // An earlier start counts the half hour before it was set.
-    try testing.expectEqual(30 * m, (try s.focusDay(a, 0, 24 * 60 * m, 120 * m)).focuses[0].stats.on_secs);
-    try s.setFocusTimes(first, 0, 70 * m, 121 * m);
-    const d = try s.focusDay(a, 0, 24 * 60 * m, 121 * m);
-    try testing.expectEqual(0, d.focuses[0].focus.in_ts);
-    try testing.expectEqual(70 * m, d.focuses[0].focus.out_ts.?);
-    try testing.expectEqual(70 * m, d.focuses[0].stats.on_secs);
-    // How it ended stays.
-    try testing.expectEqual(store.focus.Outcome.done, d.focuses[0].focus.outcome.?);
-
-    // Ending before it starts, or into the next focus, is refused.
-    try testing.expectError(error.Conflict, s.setFocusTimes(first, 70 * m, 70 * m, 122 * m));
-    try testing.expectError(error.Conflict, s.setFocusTimes(first, 0, 100 * m, 122 * m));
-    // One that ended keeps an end; one still going has none, and can't
-    // start later than now or before the last one ended.
-    try testing.expectError(error.Conflict, s.setFocusTimes(first, 0, null, 122 * m));
-    try testing.expectError(error.Conflict, s.setFocusTimes(second, 80 * m, 100 * m, 122 * m));
-    try testing.expectError(error.Conflict, s.setFocusTimes(second, 130 * m, null, 122 * m));
-    try testing.expectError(error.Conflict, s.setFocusTimes(second, 65 * m, null, 122 * m));
-    try s.setFocusTimes(second, 70 * m, null, 122 * m);
-    try testing.expectEqual(70 * m, (try s.currentFocus(a)).?.in_ts);
-
-    try s.deleteFocus(first, 123 * m);
-    try testing.expectError(error.NotFound, s.setFocusTimes(first, 0, 10 * m, 124 * m));
+    try expectLabels(&.{ "export", "typed" }, try labels(&s, a, 0, 1000));
+    for (try s.entriesBetween(a, 0, 1000)) |e| try testing.expectEqual(null, e.ticket);
+    try testing.expectEqual(null, try s.setting(a, "focus_detour_secs"));
+    // Old labels are typed labels now: a ticket never replaces them.
+    _ = try s.startEntry(.{ .project_id = .{ .bytes = @splat(0x0a) }, .source = .menubar, .note = "export" }, at(400));
+    try testing.expect(!try s.labelRunning("WEB-1", 500, 500));
 }
 
 test "meetings - work layers over a meeting, counted once" {

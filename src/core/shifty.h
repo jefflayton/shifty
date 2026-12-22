@@ -182,41 +182,7 @@ void shifty_free(char *ptr, size_t len);
 ShiftyResult shifty_week_goal_json(ShiftyStore *store, int64_t from, int64_t now, char **out,
                                    size_t *len);
 
-// ── Focus ───────────────────────────────────────────────────────────────────
-// What you mean to work on, a short note, set and ended by hand. Time on its
-// project is on focus; a stretch on other projects shorter than the detour
-// cutoff (the focus_detour_secs setting, 900 by default) is a detour, a longer
-// one is off focus; a meeting pauses it. `how` is 0 for done, 1 for switched.
-
-// Sets the focus, on `project_id` unless NULL; an open one ends now as
-// `end_previous`. SHIFTY_CONFLICT for an empty note.
-ShiftyResult shifty_start_focus(ShiftyStore *store, const char *note, const ShiftyId *project_id,
-                                int32_t end_previous, int64_t now, ShiftyId *out);
-// SHIFTY_NONE if no focus is set.
-ShiftyResult shifty_end_focus(ShiftyStore *store, int32_t how, int64_t now);
-// Note and project; how it ended too, for one that did, when `how` is 0 or 1.
-ShiftyResult shifty_edit_focus(ShiftyStore *store, ShiftyId focus_id, const char *note,
-                               const ShiftyId *project_id, int32_t how, int64_t now);
-// Start, and end for one that ended; `running` nonzero for one still going.
-// SHIFTY_CONFLICT if it would end before it starts, start after `now`, or
-// overlap another focus.
-ShiftyResult shifty_set_focus_times(ShiftyStore *store, ShiftyId focus_id, int64_t in_ts,
-                                    int64_t out_ts, int32_t running, int64_t now);
-ShiftyResult shifty_delete_focus(ShiftyStore *store, ShiftyId focus_id, int64_t now);
-// {"focus":{"id","note","project_id","in_ts","out_ts","outcome"},"stats":{
-// "focus_secs","on_secs","detours","detour_secs","drifts","off_secs",
-// "meetings","meeting_secs","away_since"}}: the focus, since it was set.
-// SHIFTY_NONE if none is set. Release with shifty_free.
-ShiftyResult shifty_current_focus_json(ShiftyStore *store, int64_t now, char **out, size_t *len);
-// {"detour_secs","focuses":[{"focus","stats"}],"day":{"stats","focuses","done",
-// "switched"}}: the focuses open during [from, to), counted within it.
-// Release with shifty_free.
-ShiftyResult shifty_focus_day_json(ShiftyStore *store, int64_t from, int64_t to, int64_t now,
-                                   char **out, size_t *len);
-// Up to `limit` focuses to go back to, newest first, one per note, leaving
-// out the open one and notes last ended as done. Release with shifty_free.
-ShiftyResult shifty_recent_focuses_json(ShiftyStore *store, size_t limit, char **out,
-                                        size_t *len);
+// ── Entries ─────────────────────────────────────────────────────────────────
 
 // Time recorded after the fact. NULL ids leave it unassigned; a workspace
 // implies its project.
@@ -253,6 +219,18 @@ ShiftyResult shifty_create_project(ShiftyStore *store, const char *name,
 ShiftyResult shifty_start_entry(ShiftyStore *store, const ShiftyId *project_id,
                                 const ShiftyId *workspace_id, const char *note, int64_t now,
                                 ShiftyId *out);
+// The same at `in_ts`, labeled with `ticket` (like ABC-123, from where you
+// work) when `note` is NULL or empty, and the entry remembers it filled the
+// label.
+ShiftyResult shifty_start_ticket(ShiftyStore *store, const ShiftyId *project_id,
+                                 const ShiftyId *workspace_id, const char *note,
+                                 const char *ticket, int64_t in_ts, ShiftyId *out);
+// Labels the running work with `ticket` from `at`: it splits there, unless
+// it began within a minute of then. A typed label (one no ticket filled) and
+// a meeting's title stay. SHIFTY_NONE if nothing changed; SHIFTY_CONFLICT for
+// an empty ticket.
+ShiftyResult shifty_label_running(ShiftyStore *store, const char *ticket, int64_t at,
+                                  int64_t now);
 // Starts a meeting titled `title` at `in_ts`, when the call began (at or
 // before now): the running entry stops there, and a break in progress ends.
 ShiftyResult shifty_start_meeting(ShiftyStore *store, const ShiftyId *project_id,
@@ -319,8 +297,8 @@ ShiftyResult shifty_delete_organization(ShiftyStore *store, ShiftyId organizatio
 // ── Places and links ────────────────────────────────────────────────────────
 // Where you're working, and the project it's linked to (src/integrations).
 // Links point another tool's id at a project: a Situ repo's ids, a git
-// remote, a folder's path, an app's bundle id, or a keyword. One id can link
-// to several projects.
+// remote, a folder's path, an app's bundle id, a keyword, or a ticket prefix.
+// One id can link to several projects.
 
 // What linked a place, in shifty_link_dir's `via` and the JSON's "via".
 typedef enum {
@@ -329,17 +307,20 @@ typedef enum {
   SHIFTY_VIA_FOLDER = 2,
   SHIFTY_VIA_APP = 3,
   SHIFTY_VIA_KEYWORD = 4,
+  SHIFTY_VIA_TICKET = 5,
 } ShiftyVia;
 
 // The place for absolute directory `dir` in the app `bundle_id`, whose front
 // window is titled `title` (any may be NULL), as UTF-8 JSON: {"via":
-// "situ"|"git"|"folder"|"app"|"keyword"|null, "project_id", "workspace_id",
-// "root" (the repo's top), "remote", "folder" (the linked folder),
-// "keyword" (the one in the title that picked the project), "choices" (how
-// many projects it could have been), "situ" (a Situ repo with ids)}.
+// "situ"|"git"|"folder"|"app"|"keyword"|"ticket"|null, "project_id",
+// "workspace_id", "root" (the repo's top), "remote", "folder" (the linked
+// folder), "keyword" (the one in the title that picked the project),
+// "choices" (how many projects it could have been), "situ" (a Situ repo with
+// ids), "ticket" (a ticket number like ABC-123 in the title)}. `tickets`
+// nonzero looks for a ticket number; one whose prefix a project has picks it.
 // Release with shifty_free.
 ShiftyResult shifty_place_json(ShiftyStore *store, const char *dir, const char *bundle_id,
-                               const char *title, char **out, size_t *len);
+                               const char *title, int32_t tickets, char **out, size_t *len);
 // Links the repo or folder `dir` is in: by its Situ ids, else its git remote,
 // else its path. SHIFTY_MISMATCH if the workspace isn't the project's, or a
 // Situ repo has no workspace id to link one by.
@@ -352,6 +333,18 @@ ShiftyResult shifty_link_app(ShiftyStore *store, const char *bundle_id, ShiftyId
 // line break).
 ShiftyResult shifty_link_keyword(ShiftyStore *store, const char *word, ShiftyId project_id,
                                  const ShiftyId *workspace_id, int64_t now);
+// Links every keyword in `text`, a pasted list (one a line, or split at
+// commas). `added` is how many it kept, `skipped` how many couldn't be
+// keywords. SHIFTY_MISMATCH if none could.
+ShiftyResult shifty_link_keywords(ShiftyStore *store, const char *text, ShiftyId project_id,
+                                  const ShiftyId *workspace_id, int64_t now, size_t *added,
+                                  size_t *skipped);
+// Links a ticket prefix (kept uppercase, like ABC): a ticket with it in a Rex
+// tab or session is the project's. SHIFTY_MISMATCH if it can't be one (a
+// letter, then 1 to 15 letters, digits, or underscores).
+ShiftyResult shifty_link_ticket_prefix(ShiftyStore *store, const char *prefix,
+                                       ShiftyId project_id, const ShiftyId *workspace_id,
+                                       int64_t now);
 // Removes an id's link to `project_id`, or all its links (NULL);
 // SHIFTY_NOT_FOUND if there's none.
 ShiftyResult shifty_unlink(ShiftyStore *store, const char *provider, const char *kind,
