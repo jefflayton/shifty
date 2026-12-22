@@ -5,8 +5,11 @@ import Foundation
 /// hook never reaches this Mac, and switching side tabs shows no prompt.
 /// Shifty runs the `rex do` script from `shifty hook rex` on this Mac, once
 /// for this Mac's Rex server and once for each remote host. The script
-/// hears the tab and session you switch to and records them in the store
-/// (`ShiftStore.rexFocus`), and auto switch reads keywords there.
+/// hears the tab and session you switch to in the Rex app on this Mac, and
+/// nothing else (not the iPhone app, the `rex` command, or agents working
+/// in other sessions), and records them in the store
+/// (`ShiftStore.rexFocus`). Auto switch reads keywords in the tab, then
+/// the session.
 enum RexFollow {
   static let bundleID = "com.superlogical.rex"
 
@@ -43,10 +46,38 @@ enum RexFollow {
     return args
   }
 
-  /// The title to match keywords in: with Rex in front, the tab and session
-  /// the script last heard, else the window's own.
+  /// The titles to match keywords in, in turn: with Rex in front, the tab
+  /// the script last heard, then its session, so the tab you're on picks
+  /// before its session does; else the window's own title.
+  static func titles(app: String?, window: String?, focus: ShiftStore.RexFocus?) -> [String] {
+    guard isRex(app), let focus, !focus.title.isEmpty else { return window.map { [$0] } ?? [] }
+    var out: [String] = []
+    for part in [focus.window, focus.session] where !part.isEmpty && !out.contains(part) {
+      out.append(part)
+    }
+    return out
+  }
+
+  /// The title to show and name things by: with Rex in front, the tab and
+  /// session the script last heard, else the window's own.
   static func title(app: String?, window: String?, focus: ShiftStore.RexFocus?) -> String? {
     guard isRex(app), let focus, !focus.title.isEmpty else { return window }
     return focus.title
+  }
+
+  /// The place for `dir` in `app`, matching keywords in each of `titles`
+  /// in turn: the first title with a keyword picks, and is the title
+  /// returned, so a Rex tab's keyword beats its session's. With no keyword
+  /// in any, the place by `dir` and `app` alone, titled `shown`.
+  static func place(
+    _ store: ShiftStore, dir: String?, app: String?, titles: [String], shown: String?
+  ) throws -> (place: ShiftStore.Place, title: String?) {
+    var last: ShiftStore.Place?
+    for title in titles {
+      let found = try store.place(dir: dir, app: app, title: title)
+      if found.via == .keyword { return (found, title) }
+      last = found
+    }
+    return (try last ?? store.place(dir: dir, app: app, title: nil), shown)
   }
 }

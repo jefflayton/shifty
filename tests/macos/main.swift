@@ -1455,7 +1455,28 @@ do {
   expectEqual(
     try! store.place(dir: nil, app: "com.superlogical.rex", title: rexTitle).target,
     .init(project: chat), "the Rex session's keyword")
-  try! store.unlink(try! store.links().first { $0.provider == "keyword" }!)
+
+  // The tab you're on picks before its session, which picks before nothing.
+  let rex = "com.superlogical.rex"
+  expectEqual(
+    RexFollow.titles(app: rex, window: "zsh ~ - remote", focus: focus), ["api", "Chat"],
+    "the tab, then the session")
+  expectEqual(RexFollow.titles(app: "com.apple.Terminal", window: "zsh", focus: focus), ["zsh"])
+  expectEqual(RexFollow.titles(app: "com.apple.Terminal", window: nil, focus: focus), [])
+  try! store.link(keyword: "api", to: .init(project: web))
+  let byTab = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["api", "Chat"], shown: "api - Chat")
+  expectEqual(byTab.place.target, .init(project: web), "the tab's keyword beats the session's")
+  expectEqual(byTab.title, "api", "named by the tab")
+  let bySession = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["zsh", "Chat"], shown: "zsh - Chat")
+  expectEqual(bySession.place.target, .init(project: chat), "no keyword in the tab: the session's")
+  expectEqual(bySession.title, "Chat")
+  let byNeither = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["zsh", "misc"], shown: "zsh - misc")
+  expectEqual(byNeither.place.target, nil, "no keyword: nothing to switch to")
+  expectEqual(byNeither.title, "zsh - misc")
+  for link in try! store.links() where link.provider == "keyword" { try! store.unlink(link) }
 
   // Auto-switch: a running timer on Web, then working somewhere that's Chat.
   let defaults = testDefaults()

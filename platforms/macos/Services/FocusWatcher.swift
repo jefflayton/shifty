@@ -106,22 +106,28 @@ final class FocusWatcher {
     let bundle = app.bundleIdentifier
     let window = Self.focusedWindow(app)
     let windowTitle = window.flatMap { Self.attribute($0, kAXTitleAttribute) as? String }
-    let dir = window.flatMap { editorDirectory($0, title: windowTitle) }
-      ?? terminalDirectory(bundle, title: windowTitle)
     // Rex's tab and session, as the Rex script heard them: its window can't
     // always say, as on a remote host.
     let focus =
       model.preferences.followRex && RexFollow.isRex(bundle)
       ? (try? store.rexFocus(now: now)) ?? nil : nil
-    let title = RexFollow.title(app: bundle, window: windowTitle, focus: focus)
-    let place: ShiftStore.Place
+    // With the Rex script's record, the shell that last showed a prompt
+    // says nothing: it can be in a session you aren't looking at.
+    let dir = window.flatMap { editorDirectory($0, title: windowTitle) }
+      ?? terminalDirectory(bundle, title: windowTitle, lastPrompt: focus == nil)
+    let found: (place: ShiftStore.Place, title: String?)
     do {
-      place = try store.place(dir: dir, app: bundle, title: title)
+      found = try RexFollow.place(
+        store, dir: dir, app: bundle,
+        titles: RexFollow.titles(app: bundle, window: windowTitle, focus: focus),
+        shown: RexFollow.title(app: bundle, window: windowTitle, focus: focus))
     } catch {
       log("auto-switch place:", error)
       personal?.observe(nil, idle: idle, now: now)
       return model.tick(now: now)
     }
+    let place = found.place
+    let title = found.title
     if let top = place.root ?? place.folder {
       roots[(top as NSString).lastPathComponent] = top
     }
@@ -152,17 +158,19 @@ final class FocusWatcher {
 
   // MARK: Terminals
 
-  /// The folder of this app's shell that its window's title names, else
-  /// of the one that last showed a prompt. A terminal with tabs, like Rex,
-  /// shows no prompt when you switch tabs, but its title often names the
-  /// folder or the session.
-  private func terminalDirectory(_ bundle: String?, title: String?) -> String? {
+  /// The folder of this app's shell that its window's title names, else,
+  /// with `lastPrompt`, of the one that last showed a prompt. A terminal
+  /// with tabs, like Rex, shows no prompt when you switch tabs, but its
+  /// title often names the folder or the session.
+  private func terminalDirectory(_ bundle: String?, title: String?, lastPrompt: Bool = true)
+    -> String?
+  {
     guard let bundle, let spots = try? store.spots() else { return nil }
     let live = spots.filter { kill($0.pid, 0) == 0 && Self.owns(bundle, owner(of: $0)) }
     if let title, let named = Self.folder(inTitle: title, known: Self.byName(live.map(\.dir))) {
       return named
     }
-    return live.first?.dir
+    return lastPrompt ? live.first?.dir : nil
   }
 
   /// Folders by their names; where two share a name, the first.
