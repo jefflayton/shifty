@@ -367,8 +367,11 @@ Shifty knows where you are by:
   a small Lua script with `rex do` on your Mac, one for this Mac's Rex server and one for each
   host. Rex runs a `rex do` script where the `rex` command is, so it hears which tab and session
   you switch to even when the session lives on a remote host, where the prompt hook can't reach
-  your Mac and side tabs show no prompt. While Rex is in front, a keyword in that tab's or
-  session's name picks the project. `shifty hook rex` prints the script, to run it yourself:
+  your Mac and side tabs show no prompt. It listens only to the Rex app on your Mac: tabs that
+  agents or the `rex` command change in other sessions, and Rex on an iPhone or iPad, don't
+  count, since they aren't what you're looking at. While Rex is in front, a keyword in the tab
+  you're on picks the project, else one in its session's name, and the shell that last showed a
+  prompt no longer stands in for it. `shifty hook rex` prints the script, to run it yourself:
   `rex -S <host> do shifty.lua --all server=<host>`.
 
 A repo links by its Situ ids if it has a `situ.toml`, else its git remote (so every clone

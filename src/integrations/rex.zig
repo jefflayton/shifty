@@ -105,16 +105,27 @@ pub fn title(arena: Allocator, focus: Focus) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena, "{s} - {s}", .{ focus.window, focus.session });
 }
 
-/// The Lua script for `rex do`, calling `exe rex` whenever the tab or
-/// session you're on changes. Run it on this Mac, once for each Rex server:
+/// The Lua script for `rex do`, calling `exe rex` whenever you switch to
+/// another tab or session in the Rex app on this Mac. Run it on this Mac,
+/// once for each Rex server:
 ///
 ///     rex do shifty.lua --all
 ///     rex -S <host> do shifty.lua --all server=<host>
 ///
-/// `--all` hears every session, sessions made later too. A tab you switch
-/// to is the session's active window (`active_window_changed`); a session
-/// you switch to gets the app as a client (`client_connected`). Labels
-/// changing count too. It tells Shifty only when what it would say changes.
+/// `--all` hears every session, sessions made later too, so it listens
+/// only to what the Rex app on a Mac does: a tab you switch to is the
+/// session's active window (`active_window_changed`) changed by the app,
+/// and a session you switch to gets the app as a client
+/// (`client_connected`). Anything else is left out, since it isn't what
+/// you're looking at: the `rex` command, agents driving Rex in another
+/// session, and Rex on an iPhone or iPad. It knows a client's kind from
+/// the server's `client_joined` and `client_changed`, else from the
+/// session's clients. A tab's or session's label changing counts only
+/// while the app is on that session.
+///
+/// It tells Shifty every time, even when it said the same last: going
+/// back to a session on this server after one on another host has to be
+/// heard again, since the other host's script has written since.
 pub fn script(arena: Allocator, exe: []const u8) Allocator.Error![]const u8 {
     return std.fmt.allocPrint(arena,
         \\-- Tells Shifty which Rex tab and session you're on, so auto switch
@@ -123,11 +134,52 @@ pub fn script(arena: Allocator, exe: []const u8) Allocator.Error![]const u8 {
         \\--   rex do shifty.lua --all
         \\--   rex -S <host> do shifty.lua --all server=<host>
         \\-- The Shifty menu bar app runs these for you when "Follow Rex tabs"
-        \\-- is on in its Auto Switch settings.
+        \\-- is on in its Auto Switch settings. It listens only to the Rex app
+        \\-- on your Mac: the rex command, agents in other sessions, and Rex on
+        \\-- an iPhone or iPad aren't what you're looking at.
         \\
         \\local shifty = rex.args.shifty or '{0s}'
         \\local server = rex.args.server or ""
-        \\local said
+        \\local clients = {{}}
+        \\local skipped = {{}}
+        \\local current
+        \\
+        \\local function remember(c)
+        \\  if type(c) == "table" and c.client_id then clients[c.client_id] = c end
+        \\end
+        \\
+        \\local function remember_all(list)
+        \\  if type(list) ~= "table" then return end
+        \\  for _, c in ipairs(list.clients or list) do remember(c) end
+        \\end
+        \\
+        \\pcall(function() remember_all(rex.call("client.list")) end)
+        \\
+        \\local function client(session_id, client_id)
+        \\  if not clients[client_id] and session_id then
+        \\    pcall(function() remember_all(rex.session.list_clients({{ session_id = session_id }})) end)
+        \\  end
+        \\  if not clients[client_id] then
+        \\    pcall(function() remember_all(rex.call("client.list")) end)
+        \\  end
+        \\  return clients[client_id]
+        \\end
+        \\
+        \\-- Whether client_id is the Rex app on a Mac, so what you're looking at.
+        \\local function is_mac_app(session_id, client_id)
+        \\  if not client_id then return false end
+        \\  local c = client(session_id, client_id)
+        \\  local info = (c and c.info) or {{}}
+        \\  local platform = string.lower(tostring(info.platform or ""))
+        \\  local ok = info.kind == "app"
+        \\    and not platform:find("ios") and not platform:find("iphone")
+        \\    and not platform:find("ipad") and not platform:find("windows")
+        \\  if not c and not skipped[client_id] then
+        \\    skipped[client_id] = true
+        \\    io.stderr:write("shifty: not following unknown client " .. tostring(client_id) .. "\n")
+        \\  end
+        \\  return ok
+        \\end
         \\
         \\local function session_label(session_id)
         \\  local list = rex.call("session.list")
@@ -141,25 +193,40 @@ pub fn script(arena: Allocator, exe: []const u8) Allocator.Error![]const u8 {
         \\  if not session_id then return end
         \\  local view = rex.session.view({{ session_id = session_id }})
         \\  if not view then return end
+        \\  current = session_id
         \\  window_id = window_id or view.active_window_id
         \\  local window = ""
         \\  for _, w in ipairs(view.windows or {{}}) do
         \\    if w.window_id == window_id then window = w.label or "" end
         \\  end
         \\  local session = session_label(session_id)
-        \\  local say = session .. "\t" .. window
-        \\  if say == said then return end
-        \\  said = say
         \\  rex.exec({{ shifty, "rex", "--server", server, "--session", session, "--window", window }})
         \\end
         \\
-        \\rex.on("active_window_changed", function(ctx, ev) tell(ctx.session_id, ev.window_id) end)
-        \\rex.on("client_connected", function(ctx) tell(ctx.session_id) end)
-        \\rex.on("window_label_changed", function(ctx, ev)
-        \\  local view = rex.session.view({{ session_id = ctx.session_id }})
-        \\  if view and view.active_window_id == ev.window_id then said = nil; tell(ctx.session_id) end
+        \\rex.on("client_joined", function(_, ev) remember(ev.client) end)
+        \\rex.on("client_changed", function(_, ev) remember(ev.client) end)
+        \\rex.on("client_left", function(_, ev)
+        \\  if ev.client_id then clients[ev.client_id] = nil; skipped[ev.client_id] = nil end
         \\end)
-        \\rex.on("session_label_changed", function(ctx) said = nil; tell(ctx.session_id) end)
+        \\rex.on("active_window_changed", function(ctx, ev)
+        \\  if is_mac_app(ctx.session_id, ctx.client_id) then tell(ctx.session_id, ev.window_id) end
+        \\end)
+        \\rex.on("client_connected", function(ctx, ev)
+        \\  if is_mac_app(ctx.session_id, ev.client_id or ctx.client_id) then tell(ctx.session_id) end
+        \\end)
+        \\rex.on("client_disconnected", function(ctx, ev)
+        \\  if ctx.session_id == current and is_mac_app(ctx.session_id, ev.client_id or ctx.client_id) then
+        \\    current = nil
+        \\  end
+        \\end)
+        \\rex.on("window_label_changed", function(ctx, ev)
+        \\  if ctx.session_id ~= current then return end
+        \\  local view = rex.session.view({{ session_id = ctx.session_id }})
+        \\  if view and view.active_window_id == ev.window_id then tell(ctx.session_id) end
+        \\end)
+        \\rex.on("session_label_changed", function(ctx)
+        \\  if ctx.session_id == current then tell(ctx.session_id) end
+        \\end)
         \\
     , .{exe});
 }
@@ -219,4 +286,19 @@ test "script - names the executable and the events it follows" {
     try testing.expect(std.mem.indexOf(u8, s, "rex.on(\"active_window_changed\"") != null);
     try testing.expect(std.mem.indexOf(u8, s, "rex.on(\"client_connected\"") != null);
     try testing.expect(std.mem.indexOf(u8, s, "\"rex\", \"--server\"") != null);
+}
+
+test "script - follows only the Rex app on a Mac" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const s = try script(arena.allocator(), "/opt/bin/shifty");
+    // Tab changes count only when the app made them.
+    try testing.expect(std.mem.indexOf(u8, s, "is_mac_app(ctx.session_id, ctx.client_id) then tell(ctx.session_id, ev.window_id)") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "info.kind == \"app\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "platform:find(\"ios\")") != null);
+    // It knows clients from the server's events.
+    try testing.expect(std.mem.indexOf(u8, s, "rex.on(\"client_joined\"") != null);
+    try testing.expect(std.mem.indexOf(u8, s, "rex.on(\"client_disconnected\"") != null);
+    // It says it again every time, so coming back from another host counts.
+    try testing.expect(std.mem.indexOf(u8, s, "said") == null);
 }
