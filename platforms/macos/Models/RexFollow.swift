@@ -66,18 +66,41 @@ enum RexFollow {
   }
 
   /// The place for `dir` in `app`, matching keywords in each of `titles`
-  /// in turn: the first title with a keyword picks, and is the title
-  /// returned, so a Rex tab's keyword beats its session's. With no keyword
-  /// in any, the place by `dir` and `app` alone, titled `shown`.
+  /// in turn: the first title with a keyword (or, with `tickets`, a ticket
+  /// whose prefix a project has) picks, and is the title returned, so a
+  /// Rex tab's keyword beats its session's. With none in any, the place by
+  /// `dir` and `app` alone, titled `shown`.
+  ///
+  /// With `tickets`, the place's `ticket` is the first ticket number in any
+  /// of `titles` (a tab's before its session's), the label the work takes,
+  /// unless its prefix names another project than the one picked.
   static func place(
-    _ store: ShiftStore, dir: String?, app: String?, titles: [String], shown: String?
+    _ store: ShiftStore, dir: String?, app: String?, titles: [String], shown: String?,
+    tickets: Bool = false
   ) throws -> (place: ShiftStore.Place, title: String?) {
+    var picked: (place: ShiftStore.Place, title: String?)?
     var last: ShiftStore.Place?
+    var ticket: (number: String, from: ShiftStore.Place)?
     for title in titles {
-      let found = try store.place(dir: dir, app: app, title: title)
-      if found.via == .keyword { return (found, title) }
+      let found = try store.place(dir: dir, app: app, title: title, tickets: tickets)
+      if ticket == nil, let number = found.ticket { ticket = (number: number, from: found) }
+      if picked == nil, found.via == .keyword || found.via == .ticket {
+        picked = (place: found, title: Optional(title))
+      }
       last = found
+      if picked != nil, ticket != nil || !tickets { break }
     }
-    return (try last ?? store.place(dir: dir, app: app, title: nil), shown)
+    var out: (place: ShiftStore.Place, title: String?)
+    if let picked {
+      out = picked
+    } else {
+      let base = try last ?? store.place(dir: dir, app: app, title: nil)
+      out = (place: base, title: shown)
+    }
+    out.place.ticket = nil
+    if let ticket, ticket.from.via != .ticket || ticket.from.target == out.place.target {
+      out.place.ticket = ticket.number
+    }
+    return out
   }
 }

@@ -657,10 +657,10 @@ pub const Store = struct {
             \\                     source, note, kind, meeting_id, ticket, created_ts, updated_ts)
             \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         , .{
-            blob(&new),         optBlob(&project_id), optBlob(&e.workspace_id),
-            at.ts,              at.utc_offset_secs,   at.tz,
-            @tagName(e.source), ticket orelse e.note, @tagName(e.kind),
-            optBlob(&e.meeting_id), ticket,           at.ts,
+            blob(&new),             optBlob(&project_id), optBlob(&e.workspace_id),
+            at.ts,                  at.utc_offset_secs,   at.tz,
+            @tagName(e.source),     ticket orelse e.note, @tagName(e.kind),
+            optBlob(&e.meeting_id), ticket,               at.ts,
             at.ts,
         });
         try self.inheritFocus(new);

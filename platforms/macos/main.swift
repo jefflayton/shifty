@@ -20,13 +20,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   /// The timesheet and projects; nil without the store.
   lazy var mainWindow: MainWindow? = store.map { store in
     let window = MainWindow(
-      store: store, preferences: preferences, shift: model, autoSwitch: autoSwitch, focus: focus)
+      store: store, preferences: preferences, shift: model, autoSwitch: autoSwitch)
     // A clock in or break moved on the timesheet: the popover reads it before
     // it saves its own copy over it.
     window.didChange = { [weak self] in
       self?.model.pull()
       self?.tracking?.reload()
-      self?.focus?.reload()
     }
     return window
   }
@@ -37,20 +36,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // Starting a timer ends a break in progress.
     tracking.didChange = { [weak self] in
       self?.model.pull()
-      self?.focus?.reload()
       if self?.mainWindow?.isVisible == true { self?.mainWindow?.reload() }
     }
     return tracking
   }
-  /// What you mean to work on, apart from what the timer tracks.
-  lazy var focus: FocusModel? = tracking.map { tracking in
-    let focus = FocusModel(store: tracking.store, tracking: tracking, preferences: preferences)
-    focus.didChange = { [weak self] in
-      if self?.mainWindow?.isVisible == true { self?.mainWindow?.reload() }
-    }
-    return focus
-  }
-  private var focusBanner: FocusBanner?
   /// Sets your Teams status during breaks, if you turn it on.
   lazy var teamsStatus = TeamsStatusController(preferences: preferences)
   /// Moves the timer to the project linked to where you work.
@@ -96,7 +85,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard let model = self?.model, model.isClockedIn, !model.isOnBreak else { return nil }
         return model.clockInTime
       }
-      banner.moved = { [weak self] in self?.focusBanner?.reposition() }
       switchBanner = banner
       personal?.isClockedIn = { [weak self] in self?.model.isClockedIn ?? false }
       autoSwitch.yields = { [weak self] in self?.personal?.hasTimer ?? false }
@@ -105,36 +93,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       rexWatcher = RexWatcher()
       followRex()
     }
-    if let focus {
-      let banner = FocusBanner(model: focus)
-      banner.above = { [weak self] in self?.switchBanner?.shownFrame }
-      focus.here = { [weak self] in
-        guard let place = self?.autoSwitch?.seen?.place, let project = place.projectId else {
-          return nil
-        }
-        return ShiftStore.Target(project: project, workspace: place.workspaceId)
-      }
-      focus.onShift = { [weak self] in
-        guard let model = self?.model else { return false }
-        return model.isClockedIn && !model.isOnBreak
-      }
-      focus.promptChanged = { [weak banner] in banner?.update() }
-      focusBanner = banner
-      focus.reload()
-    }
-
     setupMenu()
 
     item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     statusItemController = StatusItemController(
-      item: item, model: model, preferences: preferences, focus: focus)
+      item: item, model: model, preferences: preferences)
     item.button?.action = #selector(toggle)
 
     popover = NSPopover()
     let host = NSHostingController(
       rootView: PopoverView(
         updater: updateController.updater, model: model, preferences: preferences,
-        loginItem: loginItem, tracking: tracking, autoSwitch: autoSwitch, focus: focus,
+        loginItem: loginItem, tracking: tracking, autoSwitch: autoSwitch,
         openTimesheet: store == nil ? nil : { [weak self] in self?.showMainWindow() },
         openSettings: { [weak self] in self?.showSettings() },
         clocked: { [weak self] event in self?.offerClockLink(event) }))
@@ -212,8 +182,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // A planned break, like a class, stops the timer when it begins.
     if model.isClockedIn {
       tracking?.stopForBreaks(model.anchoredBreaks())
-      // And ends the focus, timer or not.
-      focus?.endForBreaks(model.anchoredBreaks())
     } else {
       // Off the clock, a new day starts without yesterday's breaks.
       model.rollOverIfStale()
@@ -221,15 +189,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     // Your Teams status follows the break, if you asked it to.
     teamsStatus.update(onBreak: model.isTakingBreak())
     guard let store, let version = try? store.dataVersion(), version != storeVersion else {
-      // Focus counts move with the clock, and its questions come on time.
-      focus?.tick()
       return
     }
     storeVersion = version
     model.pull()
     preferences.pull()
     tracking?.reload()
-    focus?.reload()
     if mainWindow?.isVisible == true { mainWindow?.reload() }
   }
 
@@ -274,11 +239,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
   @objc func showBreaks() {
     popover.close()
     mainWindow?.show(.breaks)
-  }
-
-  @objc func showFocus() {
-    popover.close()
-    mainWindow?.show(.focus)
   }
 
   /// An alarm's Clock Out: ends the shift as the popover's would, without
@@ -407,7 +367,7 @@ extension AppDelegate: NSMenuItemValidation {
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     // Without the store there's no timesheet.
-    case #selector(showTimesheet), #selector(showProjects), #selector(showFocus): store != nil
+    case #selector(showTimesheet), #selector(showProjects): store != nil
     default: true
     }
   }
@@ -511,8 +471,6 @@ func setupMenu() {
     withTitle: "Breaks", action: #selector(AppDelegate.showBreaks), keyEquivalent: "3")
   windowMenu.addItem(
     withTitle: "Projects", action: #selector(AppDelegate.showProjects), keyEquivalent: "4")
-  windowMenu.addItem(
-    withTitle: "Focus", action: #selector(AppDelegate.showFocus), keyEquivalent: "5")
   windowMenu.addItem(.separator())
   windowMenu.addItem(
     withTitle: "Bring All to Front", action: #selector(NSApplication.arrangeInFront(_:)),

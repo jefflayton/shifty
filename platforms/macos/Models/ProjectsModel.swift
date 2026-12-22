@@ -248,6 +248,46 @@ struct ProjectGroup: Identifiable {
     return write { try store.link(keyword: word, to: .init(project: project)) } != nil
   }
 
+  /// Links each keyword in `text`, a pasted list (one a line, or split at
+  /// commas), to `project`. False if none could be one; ones that can't
+  /// (too long) are skipped, and said so.
+  @discardableResult
+  func link(keywords text: String, to project: UUID) -> Bool {
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+    guard let kept = write({ try store.link(keywords: text, to: .init(project: project)) }) else {
+      error = "A keyword is 1 to 64 characters; put each on its own line or between commas."
+      return false
+    }
+    if kept.skipped > 0 {
+      error =
+        "Added \(kept.added), and skipped \(kept.skipped) over 64 characters."
+    }
+    return true
+  }
+
+  /// Links a ticket prefix (ABC) to `project`: a ticket like ABC-123 in a
+  /// Rex tab or session tracks it. False if it can't be one.
+  @discardableResult
+  func link(ticketPrefix prefix: String, to project: UUID) -> Bool {
+    guard let pre = Self.ticketPrefix(prefix) else {
+      error = "A ticket prefix is a letter, then letters, digits, or underscores, like ABC."
+      return false
+    }
+    return write { try store.link(ticketPrefix: pre, to: .init(project: project)) } != nil
+  }
+
+  /// `raw` as a ticket prefix, as the core keeps it: trimmed, uppercase,
+  /// without a dash at the end; nil if it can't be one (a letter, then 1 to
+  /// 15 letters, digits, or underscores).
+  static func ticketPrefix(_ raw: String) -> String? {
+    var word = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    while word.hasSuffix("-") { word.removeLast() }
+    guard (2...16).contains(word.count), let first = word.first, first.isASCII, first.isLetter,
+      word.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") })
+    else { return nil }
+    return word.uppercased()
+  }
+
   /// Removes `link` from its project; other projects linked to the same
   /// repo, folder, or app keep theirs.
   func unlink(_ link: ShiftStore.Link) {

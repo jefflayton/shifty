@@ -8,7 +8,8 @@ import Darwin
 /// from its window. The title is how a project's keywords find it, like a
 /// Rex session or tab named for it; with "Follow Rex tabs" on, the tab
 /// and session the Rex script last heard (`RexFollow`) stand in for Rex's
-/// title. Reading windows needs the Accessibility permission. Shifty's own windows don't count. It looks for
+/// title. A ticket number in a Rex tab or session (ABC-123) labels the
+/// work. Reading windows needs the Accessibility permission. Shifty's own windows don't count. It looks for
 /// a Teams call too, with `MeetingWatcher`, and tells `PersonalTracker`
 /// too, with how long you've been idle, and when the Mac sleeps or locks.
 @MainActor
@@ -120,7 +121,10 @@ final class FocusWatcher {
       found = try RexFollow.place(
         store, dir: dir, app: bundle,
         titles: RexFollow.titles(app: bundle, window: windowTitle, focus: focus),
-        shown: RexFollow.title(app: bundle, window: windowTitle, focus: focus))
+        shown: RexFollow.title(app: bundle, window: windowTitle, focus: focus),
+        // Ticket numbers count in Rex only: a browser's page about a
+        // ticket isn't working on it.
+        tickets: RexFollow.isRex(bundle))
     } catch {
       log("auto-switch place:", error)
       personal?.observe(nil, idle: idle, now: now)
@@ -137,7 +141,7 @@ final class FocusWatcher {
     // Personal tracking first: it decides whether auto-switch has the
     // timer.
     personal?.observe(place.target, idle: idle, now: now)
-    model.observe(place.target, place: name, now: now)
+    model.observe(place.target, place: name, ticket: place.ticket, now: now)
   }
 
   /// What to call where you are: the part of the title a keyword matched
@@ -145,6 +149,7 @@ final class FocusWatcher {
   static func name(
     of place: ShiftStore.Place, dir: String?, title: String? = nil, appName: String?
   ) -> String {
+    if place.via == .ticket, let ticket = place.ticket { return ticket }
     if place.via == .keyword, let keyword = place.keyword {
       let parts = title.map(Self.titleParts) ?? []
       return parts.first { part in part.localizedCaseInsensitiveContains(keyword) } ?? keyword

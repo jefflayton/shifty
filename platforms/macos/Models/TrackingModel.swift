@@ -138,9 +138,12 @@ import Observation
 
   /// Moves the running timer to `target` from `since` (clamped to after it
   /// started, and not past `now`): the running entry ends there and a new
-  /// one starts. An unassigned timer gets the project instead, all of it.
-  /// Returns what puts it back, or nil if nothing changed.
-  func switchTo(_ target: ShiftStore.Target, since: Date, now: Date = Date()) -> (() -> Void)? {
+  /// one starts, labeled with `ticket` if there is one. An unassigned timer
+  /// gets the project instead, all of it, and the ticket if it has no
+  /// label. Returns what puts it back, or nil if nothing changed.
+  func switchTo(
+    _ target: ShiftStore.Target, since: Date, ticket: String? = nil, now: Date = Date()
+  ) -> (() -> Void)? {
     reload(now: now)
     guard let old = running, runningTarget != target else { return nil }
     if old.projectId == nil {
@@ -148,6 +151,7 @@ import Observation
         try store.editEntry(
           old.id, project: target.project, workspace: target.workspace, start: old.start,
           end: nil, note: old.note)
+        if let ticket { try store.labelRunning(ticket: ticket, at: old.start, now: now) }
       }
       guard done != nil else { return nil }
       return { [weak self] in
@@ -160,7 +164,8 @@ import Observation
     let at = min(now, max(since, old.start.addingTimeInterval(1)))
     guard
       let new = write({
-        try store.startEntry(project: target.project, workspace: target.workspace, now: at)
+        try store.startEntry(
+          project: target.project, workspace: target.workspace, ticket: ticket, at: at)
       })
     else { return nil }
     return { [weak self] in
@@ -175,16 +180,36 @@ import Observation
   }
 
   /// Starts a timer for `target` from `since` (not past `now`) when none
-  /// runs. Returns what takes it back, or nil if one was running.
-  func start(_ target: ShiftStore.Target, since: Date, now: Date = Date()) -> (() -> Void)? {
+  /// runs, labeled with `ticket` if there is one. Returns what takes it
+  /// back, or nil if one was running.
+  func start(
+    _ target: ShiftStore.Target, since: Date, ticket: String? = nil, now: Date = Date()
+  ) -> (() -> Void)? {
     reload(now: now)
     guard running == nil,
       let new = write({
         try store.startEntry(
-          project: target.project, workspace: target.workspace, now: min(since, now))
+          project: target.project, workspace: target.workspace, ticket: ticket,
+          at: min(since, now))
       })
     else { return nil }
     return { [weak self] in self?.write { try self?.store.deleteEntry(new) } }
+  }
+
+  /// Labels the running work with `ticket` from `since` (clamped to after
+  /// it started, and not past `now`), as when you moved to that ticket's
+  /// Rex tab or session: it splits there, so the time before keeps its
+  /// label. A typed label and a meeting's title stay. Returns whether the
+  /// label changed.
+  @discardableResult
+  func label(ticket: String, since: Date, now: Date = Date()) -> Bool {
+    reload(now: now)
+    guard let old = running, !old.isMeeting, old.ticket != ticket else { return false }
+    let at = min(now, max(since, old.start))
+    guard let changed = write({ try store.labelRunning(ticket: ticket, at: at, now: now) }) else {
+      return false
+    }
+    return changed
   }
 
   /// Logs a meeting titled `title` for `target` from `since`, when the
