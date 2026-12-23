@@ -45,7 +45,7 @@ test "open - creates parent dirs, migrates once, keeps replica id" {
     var stmt = try b.db.prepare("PRAGMA user_version");
     defer stmt.deinit();
     try testing.expect(try stmt.step());
-    try testing.expectEqual(13, stmt.int(0));
+    try testing.expectEqual(14, stmt.int(0));
 }
 
 test "open - lunch alarms migration keeps existing rules" {
@@ -1578,6 +1578,89 @@ test "tickets - label the work they're on, never a typed label" {
     try expectLabels(&.{"Standup"}, try labels(&s, a, 60 * m, 100 * m));
 
     try testing.expectError(error.Conflict, s.labelRunning("  ", 80 * m, 80 * m));
+}
+
+test "tickets - set from the menu bar, completed, and listed" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+    const ops = try s.createProject(.{ .name = "Ops" }, 0);
+
+    var buf: [Store.max_ticket]u8 = undefined;
+    try testing.expectEqualStrings("ABC-12", Store.ticketNumber(&buf, "  abc-12 ").?);
+    try testing.expectEqual(null, Store.ticketNumber(&buf, "ABC 12"));
+    try testing.expectEqual(null, Store.ticketNumber(&buf, " "));
+
+    // Nothing running: setting a ticket starts tracking with it.
+    const first = try s.setTicket("abc-1", .{ .project_id = billing }, .menubar, at(0), 0);
+    var run = (try s.runningEntry(a)).?;
+    try testing.expect(run.id.eql(first));
+    try testing.expectEqualStrings("ABC-1", run.ticket.?);
+    try testing.expect(run.project_id.?.eql(billing));
+
+    // Another ticket on the same project splits the work there.
+    _ = try s.setTicket("ABC-2", null, .menubar, at(20 * m), 20 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2" }, try labels(&s, a, 0, 100 * m));
+
+    // A typed label gives way to a ticket you set yourself, from then on.
+    try s.setEntryNote((try s.runningEntry(a)).?.id, "by hand", 25 * m);
+    _ = try s.setTicket("ABC-3", null, .menubar, at(30 * m), 30 * m);
+    try expectLabels(&.{ "ABC-1", "by hand", "ABC-3" }, try labels(&s, a, 0, 100 * m));
+
+    // A ticket for another project switches the timer to it.
+    _ = try s.setTicket("OPS-9", .{ .project_id = ops }, .menubar, at(40 * m), 40 * m);
+    run = (try s.runningEntry(a)).?;
+    try testing.expect(run.project_id.?.eql(ops));
+    try testing.expectEqualStrings("OPS-9", run.note.?);
+
+    // Open tickets, last worked on first, with their time.
+    var open = try s.tickets(a, 50 * m, false);
+    try testing.expectEqual(4, open.len);
+    try testing.expectEqualStrings("OPS-9", open[0].number);
+    try testing.expectEqual(10 * m, open[0].seconds);
+    try testing.expectEqualStrings("ABC-1", open[3].number);
+    try testing.expectEqual(20 * m, open[3].seconds);
+
+    // Completing the running ticket ends its label there.
+    try s.completeTicket("ops-9", 50 * m, 50 * m);
+    try expectLabels(&.{ "ABC-1", "by hand", "ABC-3", "OPS-9", "-" }, try labels(&s, a, 0, 100 * m));
+    run = (try s.runningEntry(a)).?;
+    try testing.expect(run.project_id.?.eql(ops));
+    try testing.expectEqual(null, run.ticket);
+    open = try s.tickets(a, 50 * m, false);
+    try testing.expectEqual(3, open.len);
+    try testing.expectEqual(4, (try s.tickets(a, 50 * m, true)).len);
+
+    // Rex no longer brings a completed ticket back, on running work or a
+    // new timer.
+    try testing.expect(!try s.labelRunning("OPS-9", 55 * m, 55 * m));
+    _ = try s.startEntry(.{ .project_id = ops, .source = .menubar, .ticket = "OPS-9" }, at(56 * m));
+    try testing.expectEqual(null, (try s.runningEntry(a)).?.note);
+    // A ticket from Rex joins the open list when it labels work.
+    try testing.expect(try s.labelRunning("OPS-10", 56 * m, 57 * m));
+    try testing.expectEqualStrings("OPS-10", (try s.tickets(a, 57 * m, false))[0].number);
+
+    // Setting a completed ticket again reopens it.
+    _ = try s.setTicket("OPS-9", null, .menubar, at(60 * m), 60 * m);
+    try testing.expectEqualStrings("OPS-9", (try s.tickets(a, 60 * m, false))[0].number);
+    try s.completeTicket("OPS-10", 61 * m, 61 * m);
+    try s.reopenTicket("OPS-10", 62 * m);
+    try testing.expectEqual(5, (try s.tickets(a, 62 * m, false)).len);
+
+    // Completing a ticket that isn't running leaves the work alone.
+    try s.completeTicket("ABC-1", 63 * m, 63 * m);
+    try testing.expectEqualStrings("OPS-9", (try s.runningEntry(a)).?.note.?);
+    try testing.expectError(error.NotFound, s.completeTicket("NOPE-1", 64 * m, 64 * m));
+
+    // During a meeting a ticket labels nothing.
+    _ = try s.startEntry(.{ .project_id = billing, .source = .menubar, .kind = .meeting, .note = "Standup" }, at(70 * m));
+    try testing.expectError(error.Conflict, s.setTicket("ABC-5", null, .menubar, at(71 * m), 71 * m));
+    try testing.expectError(error.Conflict, s.setTicket("A B", null, .menubar, at(71 * m), 71 * m));
 }
 
 test "open - focus labels stay as they read once focus is gone" {

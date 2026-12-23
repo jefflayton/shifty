@@ -113,6 +113,19 @@ export fn shifty_link_keywords(h: *Handle, text: [*:0]const u8, project_id: Id, 
     return if (words.len == 0) .mismatch else .ok;
 }
 
+/// Makes `text` (one a line, or split at commas) the whole list of a
+/// project's keywords: ones left out are unlinked from it (other projects
+/// keep theirs), new ones linked. Empty clears them.
+export fn shifty_set_keywords(h: *Handle, text: [*:0]const u8, project_id: Id, now: i64, added: *usize, removed: *usize, skipped: *usize) Result {
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const change = place.setKeywords(&h.store, arena.allocator(), std.mem.span(text), sffi.id(project_id), now) catch |e| return sffi.result(e);
+    added.* = change.added;
+    removed.* = change.removed;
+    skipped.* = change.skipped;
+    return .ok;
+}
+
 /// Links a ticket prefix (kept uppercase, like ABC) to a project: a ticket
 /// with it in a Rex tab or session is that project's. Mismatch if it can't
 /// be one.

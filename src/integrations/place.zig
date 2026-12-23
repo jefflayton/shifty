@@ -386,6 +386,36 @@ pub fn linkKeywords(db: *store.Store, arena: Allocator, raw: []const u8, target:
     return words;
 }
 
+pub const KeywordChange = struct { added: usize = 0, removed: usize = 0, skipped: usize = 0 };
+
+/// Makes `raw` (see `keywordList`) the whole list of `project_id`'s
+/// keywords: ones not in it are unlinked from the project (other projects
+/// keep theirs), new ones linked. Empty clears them all.
+pub fn setKeywords(db: *store.Store, arena: Allocator, raw: []const u8, project_id: @FieldType(store.Target, "project_id"), now: i64) store.Error!KeywordChange {
+    var change: KeywordChange = .{};
+    const words = try keywordList(arena, raw, &change.skipped);
+    var had: std.ArrayList([]const u8) = .empty;
+    for (try db.links(arena)) |l| {
+        if (!std.mem.eql(u8, l.provider, keyword_provider) or !l.target.project_id.eql(project_id)) continue;
+        try had.append(arena, l.external_id);
+        const kept = for (words) |w| {
+            if (std.mem.eql(u8, w, l.external_id)) break true;
+        } else false;
+        if (kept) continue;
+        try db.unlink(keyword_provider, keyword_kind, l.external_id, project_id, now);
+        change.removed += 1;
+    }
+    for (words) |w| {
+        const old = for (had.items) |h| {
+            if (std.mem.eql(u8, h, w)) break true;
+        } else false;
+        if (old) continue;
+        try db.link(keyword_provider, keyword_kind, w, .{ .project_id = project_id }, now);
+        change.added += 1;
+    }
+    return change;
+}
+
 /// Links a ticket prefix (see `ticketPrefix`) to `target`: a ticket with
 /// that prefix in a Rex tab or session is that project's. Returns the
 /// prefix as kept, or null if `raw` can't be one.
@@ -599,6 +629,32 @@ test "resolve - a ticket's prefix picks its project, and beats a keyword" {
     try testing.expectEqual(Via.keyword, p.via.?);
     try testing.expect(p.target.?.project_id.eql(docs));
     try testing.expectEqualStrings("ZZ-1", p.ticket.?);
+}
+
+test "setKeywords - the list is the project's keywords" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var db: store.Store = try .open(testing.io, ":memory:");
+    defer db.deinit();
+    const docs = try db.createProject(.{ .name = "docs" }, 0);
+    const ops = try db.createProject(.{ .name = "ops" }, 0);
+    var skipped: usize = 0;
+    _ = try linkKeywords(&db, a, "api-docs, swagger, shared", .{ .project_id = docs }, &skipped, 1);
+    _ = try linkKeywords(&db, a, "shared", .{ .project_id = ops }, &skipped, 1);
+
+    const change = try setKeywords(&db, a, "api-docs\nopenapi\n", docs, 2);
+    try testing.expectEqual(1, change.added);
+    try testing.expectEqual(2, change.removed);
+    var mine: std.ArrayList([]const u8) = .empty;
+    var theirs: usize = 0;
+    for (try db.links(a)) |l| if (std.mem.eql(u8, l.provider, keyword_provider)) {
+        if (l.target.project_id.eql(docs)) try mine.append(a, l.external_id) else theirs += 1;
+    };
+    try testing.expectEqual(2, mine.items.len);
+    try testing.expectEqual(1, theirs);
+
+    try testing.expectEqual(2, (try setKeywords(&db, a, "  ", docs, 3)).removed);
 }
 
 test "ticketIn - capitals, or a known prefix in any case" {
