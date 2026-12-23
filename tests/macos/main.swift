@@ -1659,6 +1659,103 @@ do {
   expectEqual(tracking.running?.ticket, "LN-42")
 }
 
+// MARK: Tickets from the menu bar
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let docs = try! store.createProject(name: "Documents")
+  let labor = try! store.createProject(name: "LaborNet")
+  try! store.link(ticketPrefix: "LN", to: .init(project: labor))
+  let tracking = TrackingModel(store: store)
+
+  check(tracking.setTicket(" rd-1 ", now: at(9)), "a ticket with nothing running starts it")
+  expectEqual(tracking.running?.note, "RD-1")
+  expectEqual(tracking.runningTicket, "RD-1")
+  expectEqual(tracking.running?.projectId, nil, "no linked prefix: no project")
+  tracking.choose(project: docs, workspace: nil, now: at(9, 1))
+  expectEqual(tracking.runningTicket, "RD-1", "picking a project keeps the ticket")
+
+  check(tracking.setTicket("LN-42", now: at(10)), "another ticket")
+  expectEqual(tracking.runningTarget, .init(project: labor), "its prefix's project")
+  expectEqual(tracking.tickets.map(\.number), ["LN-42", "RD-1"], "last worked on first")
+  check(!tracking.setTicket("two words", now: at(10, 1)), "a ticket is one word")
+  check(tracking.ticketError != nil, "and says so")
+  expectEqual(tracking.runningTicket, "LN-42")
+
+  tracking.completeTicket("LN-42", now: at(11))
+  expectEqual(tracking.runningTicket, nil, "done ends the label")
+  expectEqual(tracking.runningTarget, .init(project: labor), "and keeps the timer")
+  expectEqual(tracking.tickets.map(\.number), ["RD-1"])
+  expectEqual(tracking.doneTickets.map(\.number), ["LN-42"])
+  tracking.reopenTicket("LN-42", now: at(11, 1))
+  expectEqual(tracking.tickets.count, 2, "reopened")
+  expectEqual(tracking.runningTicket, nil, "reopening labels nothing")
+
+  // A ticket you set beats the one in view, until you move to another.
+  let prefs = Preferences(defaults: testDefaults())
+  prefs.autoSwitch = true
+  prefs.autoSwitchDelay = 30
+  prefs.autoSwitchCountdown = 10
+  let auto = AutoSwitchModel(tracking: tracking, preferences: prefs)
+  let toDocs = ShiftStore.Target(project: docs)
+  tracking.choose(project: docs, workspace: nil, now: at(12))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-7", now: at(12, 1))
+  check(tracking.setTicket("RD-1", now: at(12, 2)), "set by hand")
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-7", now: at(12, 3))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-7", now: at(13))
+  expectEqual(tracking.running?.note, "RD-1", "the ticket you set stays")
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-8", now: at(14))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-8", now: at(14) + 31)
+  expectEqual(tracking.running?.note, "RD-8", "moving to another ticket labels again")
+}
+
+// MARK: Editing keywords, unlinking several, linking repos in a folder
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let docs = try! store.createProject(name: "Documents")
+  let ops = try! store.createProject(name: "Ops")
+  let p = ProjectsModel(store: store)
+  p.reload()
+
+  // The keyword list is the project's keywords: delete a line to unlink.
+  p.link(keywords: "api-docs, swagger, shared", to: docs)
+  p.link(keywords: "shared", to: ops)
+  check(p.setKeywords("api-docs\nOpenAPI\n", of: docs), "saved")
+  expectEqual(p.keywords(of: docs).sorted(), ["api-docs", "openapi"])
+  expectEqual(p.keywords(of: ops), ["shared"], "other projects keep theirs")
+  check(p.setKeywords("", of: docs), "cleared")
+  expectEqual(p.keywords(of: docs), [])
+
+  // Unlinking several at once.
+  p.link(keywords: "a, b, c", to: docs)
+  p.unlink(p.links(of: docs).filter { $0.externalId != "b" })
+  expectEqual(p.keywords(of: docs), ["b"])
+
+  // The repos in a folder, one level down; linking the ones ticked.
+  let root = NSTemporaryDirectory() + "shifty-repos-\(UUID().uuidString)"
+  defer { try? FileManager.default.removeItem(atPath: root) }
+  let fm = FileManager.default
+  for name in ["api-b", "api-a", "notes", ".hidden"] {
+    try! fm.createDirectory(atPath: root + "/" + name, withIntermediateDirectories: true)
+  }
+  try! fm.createDirectory(atPath: root + "/api-a/.git", withIntermediateDirectories: true)
+  try! fm.createDirectory(atPath: root + "/api-b/.git", withIntermediateDirectories: true)
+  try! fm.createDirectory(atPath: root + "/.hidden/.git", withIntermediateDirectories: true)
+  var choices = p.repos(in: root, for: docs)
+  expectEqual(choices.map(\.name), ["api-a", "api-b"], "repos only, by name, none hidden")
+  check(!choices.contains { $0.linked }, "none linked yet")
+  expectEqual(p.link(dirs: choices.map(\.path), to: docs), 2)
+  choices = p.repos(in: root, for: docs)
+  check(choices.allSatisfy(\.linked), "both linked")
+  expectEqual(p.repos(in: root, for: ops).first?.elsewhere, "Documents", "linked elsewhere")
+  expectEqual(p.repos(in: root + "/api-a", for: docs).map(\.name), ["api-a"], "a repo itself")
+}
+
 // MARK: Teams meetings
 
 do {

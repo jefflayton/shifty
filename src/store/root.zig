@@ -845,22 +845,23 @@ pub const Store = struct {
         last_ts: ?i64,
     };
 
-    /// Open tickets, last worked on (or set) first; with `done`, the
-    /// completed ones after them. Allocated in `arena`.
-    pub fn tickets(self: *Store, arena: Allocator, now: i64, done: bool) Error![]Ticket {
+    /// Open tickets, last worked on (or set) first, then up to `done` of
+    /// the completed ones, last completed first. Allocated in `arena`.
+    pub fn tickets(self: *Store, arena: Allocator, now: i64, done: u32) Error![]Ticket {
         var stmt = try self.db.prepare(
             \\SELECT t.number, t.created_ts, t.done_ts,
             \\       coalesce(sum(max(0, coalesce(e.out_ts, ?1) - e.in_ts)), 0), max(e.in_ts)
             \\FROM tickets t
             \\LEFT JOIN entries e ON e.ticket = t.number AND e.note = t.number
             \\     AND e.deleted_ts IS NULL AND e.kind = 'work'
-            \\WHERE ?2 OR t.done_ts IS NULL
+            \\WHERE t.done_ts IS NULL OR t.number IN (
+            \\    SELECT number FROM tickets WHERE done_ts IS NOT NULL ORDER BY done_ts DESC LIMIT ?2)
             \\GROUP BY t.number
             \\ORDER BY t.done_ts IS NOT NULL, coalesce(t.done_ts, 0) DESC,
             \\         max(coalesce(max(e.in_ts), 0), t.updated_ts) DESC, t.number
         );
         defer stmt.deinit();
-        try stmt.bindAll(.{ now, @as(i64, @intFromBool(done)) });
+        try stmt.bindAll(.{ now, @as(i64, done) });
         var out: std.ArrayList(Ticket) = .empty;
         while (try stmt.step()) try out.append(arena, .{
             .number = try stmt.text(arena, 0),

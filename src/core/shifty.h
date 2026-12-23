@@ -248,8 +248,8 @@ ShiftyResult shifty_complete_ticket(ShiftyStore *store, const char *ticket, int6
                                     int64_t now);
 // Opens a completed ticket again, labeling nothing.
 ShiftyResult shifty_reopen_ticket(ShiftyStore *store, const char *ticket, int64_t now);
-// Writes the open tickets, last worked on first (with `done` nonzero, the
-// completed ones after them), as UTF-8 JSON: [{"number", "created_ts",
+// Writes the open tickets, last worked on first, then up to `done` of the
+// completed ones, last completed first, as UTF-8 JSON: [{"number", "created_ts",
 // "done_ts" (null while open), "seconds" (work labeled with it), "last_ts"
 // (null if none)}]. Release with shifty_free.
 ShiftyResult shifty_tickets_json(ShiftyStore *store, int64_t now, int32_t done, char **out,

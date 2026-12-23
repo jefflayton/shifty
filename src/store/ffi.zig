@@ -774,16 +774,16 @@ export fn shifty_reopen_ticket(h: *Handle, ticket: [*:0]const u8, now: i64) Resu
     return .ok;
 }
 
-/// Writes the open tickets, last worked on first (with `done` nonzero,
-/// completed ones after them), as a UTF-8 JSON array of {"number",
-/// "created_ts","done_ts","seconds","last_ts"} into a new buffer; release
-/// it with `shifty_free`.
+/// Writes the open tickets, last worked on first, then up to `done` of the
+/// completed ones, last completed first, as a UTF-8 JSON array of
+/// {"number","created_ts","done_ts","seconds","last_ts"} into a new buffer;
+/// release it with `shifty_free`.
 export fn shifty_tickets_json(h: *Handle, now: i64, done: i32, out: *?[*]u8, len: *usize) Result {
     out.* = null;
     len.* = 0;
     var arena: std.heap.ArenaAllocator = .init(gpa);
     defer arena.deinit();
-    const list = h.store.tickets(arena.allocator(), now, done != 0) catch |e| return result(e);
+    const list = h.store.tickets(arena.allocator(), now, @intCast(@max(done, 0))) catch |e| return result(e);
     return writeJson(list, out, len);
 }
 

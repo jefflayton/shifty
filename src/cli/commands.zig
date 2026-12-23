@@ -1599,7 +1599,7 @@ fn ticketDone(c: *Ctx, args: []const [:0]const u8) !void {
 fn listTickets(c: *Ctx, args: []const [:0]const u8) !void {
     const all = args.len == 1 and std.mem.eql(u8, args[0], "--all");
     if (!all) try noArgs(c, "tickets", args);
-    const list = try c.db.tickets(c.arena, c.now.ts, all);
+    const list = try c.db.tickets(c.arena, c.now.ts, if (all) std.math.maxInt(u32) else 0);
     if (list.len == 0) {
         try c.out.writeAll("No open tickets; `shifty ticket start <ticket>`.\n");
     } else for (list) |t| {

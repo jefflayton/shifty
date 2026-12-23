@@ -10,6 +10,8 @@ create table tickets (
     done_ts     integer,
     updated_ts  integer not null
 );
+create index tickets_by_done on tickets (done_ts) where done_ts is not null;
+create index entries_by_ticket on entries (ticket) where ticket is not null;
 
 -- Tickets that already labeled work: open if used in the last week, else
 -- done when their last entry ended.

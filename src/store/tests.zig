@@ -1619,7 +1619,7 @@ test "tickets - set from the menu bar, completed, and listed" {
     try testing.expectEqualStrings("OPS-9", run.note.?);
 
     // Open tickets, last worked on first, with their time.
-    var open = try s.tickets(a, 50 * m, false);
+    var open = try s.tickets(a, 50 * m, 0);
     try testing.expectEqual(4, open.len);
     try testing.expectEqualStrings("OPS-9", open[0].number);
     try testing.expectEqual(10 * m, open[0].seconds);
@@ -1632,9 +1632,9 @@ test "tickets - set from the menu bar, completed, and listed" {
     run = (try s.runningEntry(a)).?;
     try testing.expect(run.project_id.?.eql(ops));
     try testing.expectEqual(null, run.ticket);
-    open = try s.tickets(a, 50 * m, false);
+    open = try s.tickets(a, 50 * m, 0);
     try testing.expectEqual(3, open.len);
-    try testing.expectEqual(4, (try s.tickets(a, 50 * m, true)).len);
+    try testing.expectEqual(4, (try s.tickets(a, 50 * m, 10)).len);
 
     // Rex no longer brings a completed ticket back, on running work or a
     // new timer.
@@ -1643,14 +1643,14 @@ test "tickets - set from the menu bar, completed, and listed" {
     try testing.expectEqual(null, (try s.runningEntry(a)).?.note);
     // A ticket from Rex joins the open list when it labels work.
     try testing.expect(try s.labelRunning("OPS-10", 56 * m, 57 * m));
-    try testing.expectEqualStrings("OPS-10", (try s.tickets(a, 57 * m, false))[0].number);
+    try testing.expectEqualStrings("OPS-10", (try s.tickets(a, 57 * m, 0))[0].number);
 
     // Setting a completed ticket again reopens it.
     _ = try s.setTicket("OPS-9", null, .menubar, at(60 * m), 60 * m);
-    try testing.expectEqualStrings("OPS-9", (try s.tickets(a, 60 * m, false))[0].number);
+    try testing.expectEqualStrings("OPS-9", (try s.tickets(a, 60 * m, 0))[0].number);
     try s.completeTicket("OPS-10", 61 * m, 61 * m);
     try s.reopenTicket("OPS-10", 62 * m);
-    try testing.expectEqual(5, (try s.tickets(a, 62 * m, false)).len);
+    try testing.expectEqual(5, (try s.tickets(a, 62 * m, 0)).len);
 
     // Completing a ticket that isn't running leaves the work alone.
     try s.completeTicket("ABC-1", 63 * m, 63 * m);

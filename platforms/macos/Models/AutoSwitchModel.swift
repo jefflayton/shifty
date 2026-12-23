@@ -169,6 +169,8 @@ import Observation
   /// The last ticket labeling tried, on which entry: a typed label turns
   /// it down, and it isn't asked again.
   @ObservationIgnored private var ticketTried: (entry: UUID, ticket: String)?
+  /// The ticket in the Rex tab or session you're on, as last seen.
+  @ObservationIgnored private var ticketInView: String?
   /// Projects this call has offered, so each is offered once a call.
   @ObservationIgnored private var offeredForMeeting: Set<ShiftStore.Target> = []
   /// What ran before you logged the call as a meeting, and the project it
@@ -205,6 +207,14 @@ import Observation
       guard let self else { return false }
       return self.meeting != nil && self.preferences.meetingLayers
     }
+    tracking.didSetTicket = { [weak self] in self?.ticketSetByHand() }
+  }
+
+  /// You set a ticket in the menu bar: it beats the one in view, until you
+  /// move to another tab or session with a ticket.
+  private func ticketSetByHand() {
+    ticketCandidate = nil
+    if let running = tracking.running, let seen = ticketInView { ticketTried = (running.id, seen) }
   }
 
   /// You're working at `place`, which is linked to `target`, or to nothing
@@ -213,6 +223,7 @@ import Observation
     _ target: ShiftStore.Target?, place: String, ticket: String? = nil, now: Date = Date()
   ) {
     defer { tick(now: now) }
+    ticketInView = ticket
     guard preferences.autoSwitch, !yields(), tracking.running != nil || onShiftSince() != nil
     else {
       candidate = nil

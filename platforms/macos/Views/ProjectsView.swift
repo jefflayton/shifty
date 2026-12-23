@@ -63,6 +63,14 @@ struct ProjectsView: View {
     .onDeleteCommand {
       deleting = model.projects.first { $0.id == selection }
     }
+    .sheet(item: $model.sheet) { sheet in
+      switch sheet {
+      case .links(let project):
+        LinksSheet(model: model, project: project)
+      case .repos(let project, let folder, let choices):
+        RepoSheet(model: model, project: project, folder: folder, choices: choices)
+      }
+    }
     .navigationTitle("Projects")
     .navigationSubtitle(
       model.projects.count == 1 ? "1 project" : "\(model.projects.count) projects")
@@ -452,20 +460,29 @@ struct LinkMenu: View {
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .fixedSize()
-    .help("Link a repo, folder, app, keyword, or ticket prefix")
+    .help("Link repos, folders, an app, keywords, or a ticket prefix, or unlink them")
   }
 
   @ViewBuilder static func items(model: ProjectsModel, project: ShiftStore.Project) -> some View {
-    Button("Link Repo or Folder…") {
-      if let dir = pick(directory: true) { model.link(dir: dir, to: project.id) }
+    Button("Link Repos or Folders…") {
+      let dirs = pickDirectories()
+      if !dirs.isEmpty { model.link(dirs: dirs, to: project.id) }
+    }
+    Button("Link Repos in a Folder…") {
+      if let folder = pickFolder(for: project.name) {
+        model.sheet = .repos(
+          project: project.id, folder: folder, choices: model.repos(in: folder, for: project.id))
+      }
     }
     Button("Link App…") {
       if let app = pick(directory: false), let id = Bundle(path: app)?.bundleIdentifier {
         model.link(app: id, to: project.id)
       }
     }
-    Button("Add Keywords…") {
-      if let words = askKeywords(for: project.name) { model.link(keywords: words, to: project.id) }
+    Button("Edit Keywords…") {
+      if let words = askKeywords(for: project.name, current: model.keywords(of: project.id)) {
+        model.setKeywords(words, of: project.id)
+      }
     }
     Button("Add Ticket Prefix…") {
       if let prefix = askTicketPrefix(for: project.name) {
@@ -478,17 +495,24 @@ struct LinkMenu: View {
         ForEach(links) { link in
           Button(LinkName.detail(link)) { model.unlink(link) }
         }
+        Divider()
+        let keywords = links.filter { $0.provider == "keyword" }
+        if keywords.count > 1 {
+          Button("All \(keywords.count) Keywords") { model.unlink(keywords) }
+        }
+        Button("Choose Several…") { model.sheet = .links(project: project.id) }
       }
     }
   }
 
-  /// Words or phrases that name the project in a window's title, pasted
-  /// in: one a line, or split at commas.
-  private static func askKeywords(for name: String) -> String? {
+  /// The project's keywords as a list to edit: words or phrases that name
+  /// it in a window's title, one a line (commas split them too). Deleting
+  /// a line unlinks it. Nil if cancelled or unchanged.
+  private static func askKeywords(for name: String, current: [String]) -> String? {
     let alert = NSAlert()
-    alert.messageText = "Add keywords for \(name)"
+    alert.messageText = "Keywords for \(name)"
     alert.informativeText =
-      "When a window's title has one of these, like a Rex session or tab named for the project, auto-switch tracks \(name). They beat a repo's links. Put each on its own line, or between commas: a list pasted in works."
+      "When a window's title has one of these, like a Rex session or tab named for the project, auto-switch tracks \(name). They beat a repo's links. One a line: add lines to link more, delete a line to unlink it. A list pasted in works, commas too."
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 110))
     scroll.hasVerticalScroller = true
     scroll.borderType = .bezelBorder
@@ -502,14 +526,16 @@ struct LinkMenu: View {
     text.isVerticallyResizable = true
     text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     text.textContainer?.widthTracksTextView = true
+    let before = current.joined(separator: "\n")
+    text.string = before.isEmpty ? "" : before + "\n"
     scroll.documentView = text
     alert.accessoryView = scroll
-    alert.addButton(withTitle: "Add")
+    alert.addButton(withTitle: "Save")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = text
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
     let words = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
-    return words.isEmpty ? nil : words
+    return words == before ? nil : words
   }
 
   /// A ticket prefix, like ABC for tickets ABC-123.
@@ -527,6 +553,32 @@ struct LinkMenu: View {
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
     let prefix = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
     return prefix.isEmpty ? nil : prefix
+  }
+
+  /// Repos or folders, as many as you pick (⌘-click several in one
+  /// folder).
+  private static func pickDirectories() -> [String] {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = true
+    panel.message =
+      "Choose repos or folders; ⌘-click to pick several. Auto-switch tracks this project in each."
+    panel.prompt = "Link"
+    guard panel.runModal() == .OK else { return [] }
+    return panel.urls.map(\.path)
+  }
+
+  /// A folder holding repos, to pick which to link.
+  private static func pickFolder(for name: String) -> String? {
+    let panel = NSOpenPanel()
+    panel.canChooseDirectories = true
+    panel.canChooseFiles = false
+    panel.allowsMultipleSelection = false
+    panel.message = "Choose a folder of repos, like ~/code. Next, tick the ones that are \(name)'s."
+    panel.prompt = "Choose"
+    guard panel.runModal() == .OK else { return nil }
+    return panel.url?.path
   }
 
   /// A folder, or an app in Applications.
@@ -580,5 +632,148 @@ enum LinkName {
     }
     return FileManager.default.displayName(atPath: url.path)
       .replacingOccurrences(of: ".app", with: "")
+  }
+}
+
+/// Every link of a project, grouped, to unlink several at once: select
+/// them (⌘- or ⇧-click) and press Unlink or Delete.
+struct LinksSheet: View {
+  let model: ProjectsModel
+  let project: UUID
+  @State private var selection: Set<String> = []
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    let links = model.links(of: project)
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Links for \(model.project(project)?.name ?? "this project")")
+        .font(.headline)
+      List(selection: $selection) {
+        ForEach(Self.groups, id: \.title) { group in
+          let these = links.filter { group.providers.contains($0.provider) }
+          if !these.isEmpty {
+            Section(group.title) {
+              ForEach(these) { link in
+                Text(LinkName.detail(link))
+                  .lineLimit(1)
+                  .truncationMode(.middle)
+                  .tag(link.id)
+              }
+            }
+          }
+        }
+      }
+      .frame(minHeight: 220)
+      .onDeleteCommand(perform: unlinkSelected)
+      .overlay {
+        if links.isEmpty { Text("Nothing's linked.").foregroundStyle(.tertiary) }
+      }
+      HStack {
+        Button("Select All Keywords") {
+          selection = Set(links.filter { $0.provider == "keyword" }.map(\.id))
+        }
+        .disabled(!links.contains { $0.provider == "keyword" })
+        Spacer()
+        Button("Done") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button(selection.count > 1 ? "Unlink \(selection.count)" : "Unlink", action: unlinkSelected)
+          .keyboardShortcut(.defaultAction)
+          .disabled(selection.isEmpty)
+      }
+    }
+    .padding(16)
+    .frame(width: 420, height: 380)
+  }
+
+  private func unlinkSelected() {
+    model.unlink(model.links(of: project).filter { selection.contains($0.id) })
+    selection = []
+  }
+
+  private struct Group: Hashable {
+    var title: String
+    var providers: Set<String>
+  }
+
+  /// Links by kind, in the order the menu adds them.
+  private static let groups: [Group] = [
+    Group(title: "Repos and Folders", providers: ["git", "folder", "situ"]),
+    Group(title: "Apps", providers: ["app"]),
+    Group(title: "Keywords", providers: ["keyword"]),
+    Group(title: "Ticket Prefixes", providers: ["ticket"]),
+  ]
+}
+
+/// The repos in a folder, to tick and link to a project at once. Ones
+/// already linked to it are ticked and can't be unticked here.
+struct RepoSheet: View {
+  let model: ProjectsModel
+  let project: UUID
+  let folder: String
+  let choices: [ProjectsModel.RepoChoice]
+  @State private var picked: Set<String> = []
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    let name = model.project(project)?.name ?? "this project"
+    let open = choices.filter { !$0.linked }
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Link repos in \((folder as NSString).abbreviatingWithTildeInPath)")
+        .font(.headline)
+      Text("Tick the ones that are \(name)'s. Auto-switch tracks \(name) in each.")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+      List {
+        ForEach(choices) { choice in
+          Toggle(
+            isOn: Binding(
+              get: { choice.linked || picked.contains(choice.path) },
+              set: { on in
+                if on { picked.insert(choice.path) } else { picked.remove(choice.path) }
+              })
+          ) {
+            HStack {
+              Text(choice.name)
+              Spacer()
+              if choice.linked {
+                Text("Linked").foregroundStyle(.tertiary)
+              } else if let other = choice.elsewhere {
+                Text("Now \(other)'s")
+                  .foregroundStyle(.secondary)
+                  .help("Linking it here keeps it linked to \(other) too")
+              }
+            }
+          }
+          .toggleStyle(.checkbox)
+          .disabled(choice.linked)
+        }
+      }
+      .frame(minHeight: 220)
+      .overlay {
+        if choices.isEmpty {
+          Text("No repos here: a repo is a folder with .git or situ.toml in it.")
+            .foregroundStyle(.tertiary)
+            .multilineTextAlignment(.center)
+            .padding()
+        }
+      }
+      HStack {
+        Button(picked.count == open.count && !open.isEmpty ? "Select None" : "Select All") {
+          picked = picked.count == open.count ? [] : Set(open.map(\.path))
+        }
+        .disabled(open.isEmpty)
+        Spacer()
+        Button("Cancel") { dismiss() }
+          .keyboardShortcut(.cancelAction)
+        Button(picked.count > 1 ? "Link \(picked.count)" : "Link") {
+          model.link(dirs: choices.map(\.path).filter { picked.contains($0) }, to: project)
+          dismiss()
+        }
+        .keyboardShortcut(.defaultAction)
+        .disabled(picked.isEmpty)
+      }
+    }
+    .padding(16)
+    .frame(width: 440, height: 420)
   }
 }
