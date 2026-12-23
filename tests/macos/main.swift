@@ -260,15 +260,6 @@ do {
   expectEqual(MenuBarDisplay.compact(2 * 3600 + 15 * 60), "2h 15m")
   expectEqual(MenuBarDisplay.compact(45 * 60), "45m")
   expectEqual(MenuBarDisplay.compact(20), "1m", "rounds up before clock out")
-  // The focus, before the time, cut short when it's long.
-  expectEqual(MenuBarDisplay.withFocus("Billing export", time: "5:00 PM"), "Billing export · 5:00 PM")
-  expectEqual(MenuBarDisplay.withFocus("Billing export", time: nil), "Billing export", "icon only")
-  expectEqual(MenuBarDisplay.withFocus(nil, time: "45m"), "45m", "no focus set")
-  expectEqual(MenuBarDisplay.withFocus("  ", time: nil), nil)
-  expectEqual(
-    MenuBarDisplay.withFocus("Write the quarterly billing export", time: "45m", limit: 12),
-    "Write the q… · 45m")
-  check(!Preferences(defaults: testDefaults("shifty-tests-menubar-focus")).menuBarFocus, "off by default")
   expectEqual(MenuBarDisplay.timeLeft.title(clockOut: at(17), now: at(14, 50)), "2h 10m")
   check(MenuBarDisplay.clockOut.title(clockOut: at(17), now: at(14)) != nil, "clock-out time")
   check(MenuBarDisplay.iconOnly.title(clockOut: at(17), now: at(14)) == nil, "icon only")
@@ -1576,6 +1567,98 @@ do {
   check(tracking.running != nil && tracking.runningTarget == nil, "undo unassigns it")
 }
 
+// MARK: Ticket labels
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let docs = try! store.createProject(name: "Documents")
+  let labor = try! store.createProject(name: "LaborNet")
+  let rex = "com.superlogical.rex"
+
+  // Prefixes, and keywords in bulk.
+  expectEqual(ProjectsModel.ticketPrefix(" rd- "), "RD")
+  expectEqual(ProjectsModel.ticketPrefix("9x"), nil, "a letter first")
+  expectEqual(ProjectsModel.ticketPrefix("A"), nil, "two at least")
+  let kept = try! store.link(
+    keywords: "docs, api-docs\napi-documents\n\n", to: .init(project: docs))
+  expectEqual(kept.added, 3, "one a line or split at commas")
+  expectEqual(kept.skipped, 0)
+  check((try? store.link(keywords: " , \n", to: .init(project: docs))) == nil, "nothing to add")
+  try! store.link(ticketPrefix: "LN", to: .init(project: labor))
+  expectEqual(
+    try! store.links().filter { $0.provider == "ticket" }.map(\.externalId), ["LN"])
+
+  // In Rex, a ticket whose prefix a project has picks it; any ticket labels
+  // the work, unless its prefix names another project than the one picked.
+  var found = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["api-docs", "LN-42"], shown: "api-docs - LN-42",
+    tickets: true)
+  expectEqual(found.place.target, .init(project: docs), "the tab's keyword beats the session")
+  expectEqual(found.place.ticket, nil, "another project's ticket doesn't label it")
+  found = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["api-docs", "RD-7"], shown: "api-docs - RD-7",
+    tickets: true)
+  expectEqual(found.place.target, .init(project: docs))
+  expectEqual(found.place.ticket, "RD-7", "the session's ticket labels the tab's project")
+  found = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["zsh", "LN-42"], shown: "zsh - LN-42", tickets: true)
+  expectEqual(found.place.target, .init(project: labor), "the session's prefix")
+  expectEqual(found.place.via, .ticket)
+  expectEqual(found.place.ticket, "LN-42")
+  expectEqual(found.title, "LN-42")
+  found = try! RexFollow.place(
+    store, dir: nil, app: rex, titles: ["zsh", "LN-42"], shown: "zsh - LN-42")
+  expectEqual(found.place.ticket, nil, "tickets only when asked for, in Rex")
+  expectEqual(found.place.target, nil)
+
+  // Auto-switch labels the running work from the ticket in view.
+  let prefs = Preferences(defaults: testDefaults())
+  prefs.autoSwitch = true
+  prefs.autoSwitchDelay = 30
+  prefs.autoSwitchCountdown = 10
+  let tracking = TrackingModel(store: store)
+  tracking.choose(project: docs, workspace: nil, now: at(9))
+  tracking.reload(now: at(9, 1))
+  let auto = AutoSwitchModel(tracking: tracking, preferences: prefs)
+  let toDocs = ShiftStore.Target(project: docs)
+  let toLabor = ShiftStore.Target(project: labor)
+
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-7", now: at(10))
+  expectEqual(tracking.running?.note, nil, "not before the delay")
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-7", now: at(10) + 31)
+  expectEqual(tracking.running?.note, "RD-7", "labeled once you stayed")
+  expectEqual(tracking.running?.start, at(10), "from when you got there")
+  check(auto.offer == nil, "labels without asking")
+
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-8", now: at(11))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-8", now: at(11) + 31)
+  expectEqual(tracking.running?.note, "RD-8", "another ticket splits it")
+  expectEqual(tracking.running?.start, at(11))
+
+  auto.observe(toDocs, place: "docs", now: at(12))
+  auto.observe(toDocs, place: "docs", now: at(12, 1))
+  expectEqual(tracking.running?.note, "RD-8", "no ticket in view keeps the label")
+
+  let running = tracking.running!
+  try! store.editEntry(
+    running.id, project: docs, workspace: nil, start: running.start, end: nil, note: "Reviewing")
+  tracking.reload(now: at(12, 2))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-9", now: at(12, 3))
+  auto.observe(toDocs, place: "api-docs", ticket: "RD-9", now: at(12, 4))
+  expectEqual(tracking.running?.note, "Reviewing", "a typed label stays")
+  expectEqual(tracking.running?.start, at(11), "and doesn't split")
+
+  auto.observe(toLabor, place: "LN-42", ticket: "LN-42", now: at(13))
+  auto.observe(toLabor, place: "LN-42", ticket: "LN-42", now: at(13) + 31)
+  expectEqual(auto.offer?.ticket, "LN-42")
+  auto.switchNow(now: at(13, 1))
+  expectEqual(tracking.runningTarget, toLabor)
+  expectEqual(tracking.running?.note, "LN-42", "a switch starts it labeled")
+  expectEqual(tracking.running?.ticket, "LN-42")
+}
+
 // MARK: Teams meetings
 
 do {
@@ -2553,138 +2636,6 @@ do {
   check(
     m.dueAlarms(lunch: nil, breaks: m.anchoredBreaks(), now: at(10, 1), calendar: cal).isEmpty,
     "clocking out stops them")
-}
-
-// MARK: Focus
-
-do {
-  let path = tempStorePath()
-  defer { try? FileManager.default.removeItem(atPath: path) }
-  let store = try! ShiftStore(path: path)
-  let web = try! store.createProject(name: "web")
-  let api = try! store.createProject(name: "api")
-
-  check(try! store.currentFocus(now: at(8)) == nil, "no focus to start with")
-  try! store.startFocus(note: "  Ship it ", project: web, now: at(9))
-  _ = try! store.addEntry(project: web, workspace: nil, start: at(9), end: at(10))
-  _ = try! store.addEntry(project: api, workspace: nil, start: at(10), end: at(10, 10))
-  _ = try! store.addEntry(project: web, workspace: nil, start: at(10, 10), end: at(11))
-  _ = try! store.addMeeting(
-    project: api, workspace: nil, start: at(11), end: at(11, 30), title: "Planning")
-  try! store.startEntry(project: api, workspace: nil, now: at(11, 30))
-
-  let row = try! store.currentFocus(now: at(12))!
-  expectEqual(row.focus.note, "Ship it", "the note is trimmed")
-  expectEqual(row.focus.projectId, web)
-  expectEqual(row.stats.onSecs, 110 * 60, "on focus")
-  expectEqual(row.stats.detours, 1, "ten minutes away is a detour")
-  expectEqual(row.stats.meetingSecs, 30 * 60, "the meeting is counted apart")
-  expectEqual(row.stats.awayStart, at(11, 30), "away since the meeting ended")
-
-  // Asking.
-  let api30 = ShiftStore.Entry(
-    id: UUID(), projectId: api, workspaceId: nil, inTs: Int64(at(11, 30).timeIntervalSince1970),
-    outTs: nil, source: "cli", note: nil)
-  func ask(
-    _ running: ShiftStore.Entry?, ended: Date? = nil, kept: Date? = nil, nudge: Bool = true,
-    now: Date
-  ) -> FocusModel.Prompt? {
-    FocusModel.prompt(
-      row, running: running, meetingEnded: ended, keptSince: kept, cutoff: 15 * 60, nudge: nudge,
-      backAfterMeeting: true, now: now)
-  }
-  expectEqual(ask(api30, now: at(11, 40)), nil, "not away long enough to ask")
-  expectEqual(ask(api30, now: at(12))?.kind, .drifted, "away longer than a detour")
-  expectEqual(ask(api30, now: at(12))?.since, at(11, 30))
-  expectEqual(ask(api30, kept: at(11, 30), now: at(12)), nil, "kept: not asked again")
-  expectEqual(ask(api30, nudge: false, now: at(12)), nil, "asking can be turned off")
-  expectEqual(ask(api30, ended: at(11, 30), now: at(11, 31))?.kind, .afterMeeting, "after a meeting")
-  var onWeb = api30
-  onWeb.projectId = web
-  expectEqual(ask(onWeb, ended: at(11, 30), now: at(11, 31)), nil, "already back on it")
-  expectEqual(ask(nil, now: at(12)), nil, "nothing to ask about with nothing away")
-
-  // The model.
-  let prefs = Preferences(defaults: testDefaults(), store: store)
-  expectEqual(prefs.focusDetour, 15 * 60, "default detour cutoff")
-  let tracking = TrackingModel(store: store)
-  tracking.reload(now: at(12))
-  let focus = FocusModel(store: store, tracking: tracking, preferences: prefs, calendar: cal)
-  var asked = 0
-  focus.promptChanged = { asked += 1 }
-  focus.reload(now: at(12))
-  expectEqual(focus.current?.focus.note, "Ship it")
-  expectEqual(focus.prompt?.kind, .drifted, "asks once away long enough")
-  expectEqual(asked, 1)
-  focus.keep()
-  focus.tick(now: at(12, 1))
-  expectEqual(focus.prompt, nil, "kept")
-
-  focus.set("Write docs", now: at(12, 5))
-  expectEqual(focus.current?.focus.note, "Write docs", "a new focus")
-  expectEqual(focus.current?.focus.projectId, api, "on the timer's project")
-  expectEqual(focus.recent.map(\.note), ["Ship it"], "the old one, to go back to")
-  expectEqual(focus.today.day.switched, 1, "the old one ended as switched")
-
-  focus.end(.done, now: at(12, 30))
-  check(!focus.isSet, "ended")
-  expectEqual(focus.today.day.done, 1, "done counts")
-  expectEqual(focus.recent.map(\.note), ["Ship it"], "a finished focus isn't offered again")
-
-  // Its times can be moved, but not to end before it starts or to run
-  // into the focus before it, which ended at 12:05.
-  let docs = focus.today.focuses.last!.focus
-  check(!focus.setTimes(docs, start: at(12, 20), end: at(12, 10), now: at(12, 45)), "ends before it starts")
-  check(!focus.setTimes(docs, start: at(12), end: at(12, 30), now: at(12, 45)), "overlaps Ship it")
-  expectEqual(focus.today.focuses.last?.focus.start, at(12, 5), "a refused change leaves it")
-  check(focus.setTimes(docs, start: at(12, 10), end: at(12, 40), now: at(12, 45)), "moved")
-  expectEqual(focus.today.focuses.last?.focus.start, at(12, 10))
-  expectEqual(focus.today.focuses.last?.focus.end, at(12, 40))
-  expectEqual(focus.today.focuses.last?.focus.outcome, .done, "still done")
-
-  focus.resume(focus.recent[0], now: at(13))
-  expectEqual(focus.current?.focus.projectId, web, "resumed on its own project")
-  focus.discard(now: at(13, 1))
-  check(!focus.isSet, "forgotten")
-
-  // Setting a focus is the one step: it goes on the project where you
-  // are, puts the timer there, and labels that time with its note.
-  focus.here = { .init(project: api) }
-  expectEqual(focus.suggestedProject, api, "where you are")
-  focus.set("Label it", now: at(13, 5))
-  tracking.reload(now: at(13, 5))
-  expectEqual(focus.current?.focus.projectId, api)
-  expectEqual(tracking.running?.projectId, api, "the timer moved to it")
-  expectEqual(tracking.running?.note, "Label it", "labeled with the focus")
-  focus.end(.done, now: at(13, 10))
-  tracking.reload(now: at(13, 10))
-  expectEqual(tracking.running?.projectId, api, "still on it")
-  expectEqual(tracking.running?.note, nil, "no label once it ended")
-  focus.here = { nil }
-
-  // The detour setting, shared with the CLI.
-  prefs.focusDetour = 20 * 60
-  expectEqual(try! store.setting(Preferences.focusDetourSetting), "1200")
-  try! store.setSetting(Preferences.focusDetourSetting, "600")
-  prefs.pull()
-  expectEqual(prefs.focusDetour, 10 * 60, "picked up from the CLI")
-  expectEqual(Preferences.detour(from: "30"), nil, "under a minute")
-  expectEqual(Preferences.detour(from: "99999"), 2 * 60 * 60, "at most two hours")
-
-  // Working over a meeting isn't the meeting ending: the offer to go back
-  // waits for the call to end.
-  tracking.choose(project: web, workspace: nil, now: at(14))
-  focus.set("Fix login", project: web, now: at(14))
-  _ = tracking.startMeeting(.init(project: web), title: "All hands", since: at(14, 10), now: at(14, 10))
-  focus.reload(now: at(14, 11))
-  tracking.layersOn = { true }
-  tracking.choose(project: api, workspace: nil, now: at(14, 20))
-  check(tracking.running?.isLayered == true, "working over the meeting")
-  focus.reload(now: at(14, 21))
-  expectEqual(focus.prompt, nil, "the meeting hasn't ended")
-  _ = tracking.leaveCall(at: at(14, 30), now: at(14, 30))
-  focus.reload(now: at(14, 31))
-  expectEqual(focus.prompt?.kind, .afterMeeting, "the call ended, off the focus")
 }
 
 // MARK: Teams status during breaks

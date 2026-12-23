@@ -52,22 +52,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     }
   }
 
-  /// The menu bar's text with the focus shown: the focus first, cut to
-  /// `limit` characters, then `time` if there is one ("Billing export ·
-  /// 5:00 PM"). Just `time` with no focus.
-  static func withFocus(_ focus: String?, time: String?, limit: Int = focusLimit) -> String? {
-    guard let focus = focus?.trimmingCharacters(in: .whitespacesAndNewlines), !focus.isEmpty
-    else { return time }
-    let short =
-      focus.count > limit
-      ? focus.prefix(max(1, limit - 1)).trimmingCharacters(in: .whitespaces) + "…" : focus
-    guard let time else { return short }
-    return "\(short) · \(time)"
-  }
-
-  /// How much of the focus the menu bar shows, so it keeps its room.
-  static let focusLimit = 24
-
   /// "2h 15m", "45m". Rounds up, and never reads "0m", before clock out or
   /// past it.
   static func compact(_ seconds: TimeInterval) -> String {
@@ -153,33 +137,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     didSet {
       if weeklyGoal != oldValue && !loading { save(Self.weeklyGoalSetting, Self.format(goal: weeklyGoal)) }
     }
-  }
-
-  /// Time away from the focus shorter than this is a detour; longer is
-  /// off focus. Shared through the store, like `shifty focus detour`.
-  var focusDetour: TimeInterval {
-    didSet {
-      if focusDetour != oldValue && !loading {
-        save(Self.focusDetourSetting, Self.format(detour: focusDetour))
-      }
-    }
-  }
-
-  /// Whether to ask, once you've been away from the focus longer than a
-  /// detour, whether you've switched.
-  var focusNudge: Bool {
-    didSet { defaults.set(focusNudge, forKey: Self.focusNudgeKey) }
-  }
-
-  /// Whether to offer to go back to the focus when a meeting ends.
-  var focusBackAfterMeeting: Bool {
-    didSet { defaults.set(focusBackAfterMeeting, forKey: Self.focusBackKey) }
-  }
-
-  /// Whether the menu bar shows the focus, before its time. Kept on this
-  /// Mac.
-  var menuBarFocus: Bool {
-    didSet { defaults.set(menuBarFocus, forKey: Self.menuBarFocusKey) }
   }
 
   /// When to take lunch. Off until it's turned on. With the store, it's the
@@ -334,7 +291,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   /// Set while reading the store, so what was read isn't written back.
   @ObservationIgnored private var loading = false
   static let menuBarDisplayKey = "menuBarDisplay"
-  static let menuBarFocusKey = "menuBarFocus"
   static let clockOutLinkKey = "clockOutLink"
   static let clockOutLinkSetting = "clock_out_link"
   static let clockInLinkSetting = "clock_in_link"
@@ -361,13 +317,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   static let lunchSetting = "lunch"
   static let snoozeSetting = "snooze_secs"
   static let weeklyGoalSetting = "weekly_goal_secs"
-  /// As the core and CLI read it.
-  static let focusDetourSetting = "focus_detour_secs"
-  static let focusNudgeKey = "focus.nudge"
-  static let focusBackKey = "focus.backAfterMeeting"
-  static let defaultFocusDetour: TimeInterval = 15 * 60
-  /// A minute to two hours, as the CLI allows.
-  static let focusDetourRange: ClosedRange<TimeInterval> = 60...(2 * 60 * 60)
   /// What a goal starts at when it's turned on.
   static let defaultWeeklyGoal: TimeInterval = 40 * 60 * 60
   /// Half an hour to a whole week.
@@ -387,13 +336,8 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
       .flatMap(Self.snooze(from:)) ?? Self.defaultSnooze
     weeklyGoal = Self.load(Self.weeklyGoalSetting, store: store, defaults: defaults)
       .flatMap(Self.goal(from:))
-    focusDetour = Self.load(Self.focusDetourSetting, store: store, defaults: defaults)
-      .flatMap(Self.detour(from:)) ?? Self.defaultFocusDetour
-    focusNudge = defaults.object(forKey: Self.focusNudgeKey) as? Bool ?? true
-    focusBackAfterMeeting = defaults.object(forKey: Self.focusBackKey) as? Bool ?? true
     menuBarDisplay =
       defaults.string(forKey: Self.menuBarDisplayKey).flatMap(MenuBarDisplay.init) ?? .clockOut
-    menuBarFocus = defaults.bool(forKey: Self.menuBarFocusKey)
     clockLinkMode =
       defaults.string(forKey: Self.clockLinkModeKey).flatMap(ClockLinkMode.init) ?? .ask
     separateClockInLink = Self.load(Self.clockInLinkSetting, store: store, defaults: defaults)
@@ -457,13 +401,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
     if goal != weeklyGoal {
       loading = true
       weeklyGoal = goal
-      loading = false
-    }
-    let detour = Self.load(Self.focusDetourSetting, store: store, defaults: defaults)
-      .flatMap(Self.detour(from:)) ?? Self.defaultFocusDetour
-    if detour != focusDetour {
-      loading = true
-      focusDetour = detour
       loading = false
     }
     let inLink = Self.load(Self.clockInLinkSetting, store: store, defaults: defaults)
@@ -592,20 +529,6 @@ enum MenuBarDisplay: String, CaseIterable, Identifiable {
   static func goal(from text: String) -> TimeInterval? {
     guard let secs = Int(text.trimmingCharacters(in: .whitespaces)), secs > 0 else { return nil }
     return min(TimeInterval(secs), weeklyGoalRange.upperBound)
-  }
-
-  /// Whole seconds, or nil for the default.
-  static func format(detour: TimeInterval) -> String? {
-    detour == defaultFocusDetour ? nil : String(Int(detour.rounded()))
-  }
-
-  /// A detour cutoff in seconds, as the CLI reads it: nil under a minute,
-  /// at most two hours.
-  static func detour(from text: String) -> TimeInterval? {
-    guard let secs = Int(text.trimmingCharacters(in: .whitespacesAndNewlines)),
-      TimeInterval(secs) >= focusDetourRange.lowerBound
-    else { return nil }
-    return min(TimeInterval(secs), focusDetourRange.upperBound)
   }
 
   static func format(_ rule: LunchRule) -> String? {

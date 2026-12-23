@@ -100,9 +100,7 @@ Until then, the menu bar icon turns into the break's icon (a cup, unless you pic
 The menu bar shows your clock-out time next to the icon. **Open Timesheet…**, then **Shifty →
 Settings…** (⌘,), opens the Settings window, with the timesheet and on its desktop; drag it to
 make it bigger. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
-until your next break, or just the icon), whether it also shows your [focus](#focus) before that
-(**Show the focus**, like `Billing export · 5:00 PM`, cut short if it's long), and whether Shifty
-opens at login. **Clock Links**: the
+until your next break, or just the icon), and whether Shifty opens at login. **Clock Links**: the
 links Clock In and Clock Out open. The lunch window, scheduled breaks, and break icons are on the
 [**Breaks** page](#timesheet-and-projects) of Shifty's window.
 
@@ -232,47 +230,10 @@ you turn it on, and kept in the shared database (`weekly_goal_secs`), so `shifty
 and the app use the same goal. The app's weeks follow your Mac's calendar; the TUI and CLI's,
 the `week_start` setting.
 
-### Focus
-
-The timer tracks which project you're on; a focus says what you meant to work on, in one step.
-It's optional: with none set, nothing changes. In the popover's **Focus** section, type what
-you're focusing on and press Return. It goes on the project linked to where you are (your repo),
-else the timer's, unless you pick another from the dot beside the field (or **Any Project**, where
-everything you track counts). Recent focuses you didn't finish are a click away under the field.
-
-- **Labels**: setting a focus puts the timer on its project (starting one if you're on shift), and
-  time on that project gets the focus as its timesheet label, so there's nothing to relabel. Time
-  on another project keeps no label and counts as a detour or off focus. Ending the focus stops
-  labeling from then on, renaming it renames its labels, and forgetting it takes them back. A
-  label you typed yourself is never replaced, and time from before the focus keeps what it had.
-
-- **Detours**: time on another project shorter than the detour cutoff (15 minutes unless you
-  change it in Settings → General) is a detour, like a quick support ticket, and doesn't end the
-  focus. A longer stretch counts as off focus, and a banner at the top center asks whether you're
-  still on it: **Done** or **Switched** end the focus when you went away, **Still On It** keeps it.
-- **Meetings** pause the focus. Their time goes to the meeting's project and is counted apart,
-  and when one ends with the timer somewhere else, the banner offers **Back to It**, which tracks
-  the focus's project again.
-- **Breaks** end the focus as switched, where the break began: Start Break, or a planned break
-  like lunch once it starts. Pick it back up from the recent focuses under the field.
-- **Ending it**: **Done** when you finish (a win), **Switched** when you move on before finishing.
-  Setting a new focus ends the old one as switched. A focus stays set across clock out until you
-  end it.
-- The popover shows today's line, like `4h 10m of 5h on focus · 2 detours · 1h in meetings · 1
-  done`, and the main window's **Focus** page (⌘5) shows each day's focuses, which you can rename,
-  re-mark, or delete from their right-click menu.
-- **Editing times**: on the Focus page, click a focus's start or end time and type, as on the
-  timesheet. One still going only moves its start. A change that would end it before it starts,
-  start it later than now, or run into another focus is refused, so no time counts twice. Time on
-  focus, detours, and the day's line follow the new times.
-
-The detour cutoff is shared with the CLI (`focus_detour_secs`); the banner's two questions can be
-turned off in Settings → General.
-
 ### Timesheet and projects
 
 **Open Timesheet…** in the popover (or the Dock icon while it's open) opens Shifty's window. Pick
-Timesheet, Meetings, Breaks, Projects, or Focus in its sidebar (⌘1 to ⌘5).
+Timesheet, Meetings, Breaks, or Projects in its sidebar (⌘1 to ⌘4).
 
 - **Timesheet**: a week of shifts and tracked time. The strip at the top shows each day's hours
   by project inside the time you were on shift; click a day to jump to it. A day's shift sits
@@ -303,12 +264,10 @@ Timesheet, Meetings, Breaks, Projects, or Focus in its sidebar (⌘1 to ⌘5).
   [one-off breaks](#one-off-breaks) still to come, then the lunch window, scheduled breaks, and the
   icon for other breaks. It shares the timesheet's week (⌘← and ⌘→). Without the shared database
   (Shifty as a calculator only) the settings are in Settings instead.
-- **Focus**: the week's [focuses](#focus) by day, with each day's time on focus, detours, and how
-  focuses ended.
 - **Projects**: grouped by [organization](#organizations-and-personal-projects). Add one with the toolbar's **+** (⌘N), or from an organization's menu, rename a project by editing its name, click
   its color to pick another, and delete it from the trash button, its right-click menu, or Delete. Deleting a project keeps its time, with no
-  project. The link button (or right-click) links a repo, folder, app, or keyword to it for
-  auto-switch, and **Move To** moves it, with its time, to another organization.
+  project. The link button (or right-click) links a repo, folder, app, keywords, or a
+  [ticket prefix](#ticket-numbers) to it for auto-switch, and **Move To** moves it, with its time, to another organization.
 
 ### Organizations and personal projects
 
@@ -358,8 +317,8 @@ Shifty knows where you are by:
 - **Editors** like VS Code and Zed: the folder the front window has open, which needs the
   Accessibility permission.
 - **Apps**: the app in front, for apps linked as a whole.
-- **Keywords**: words or phrases you give a project (**Add Keyword…** in the link menu, or
-  `shifty keyword add`). A front window whose title has one, as a whole word in any case, is that
+- **Keywords**: words or phrases you give a project (**Add Keywords…** in the link menu, or
+  `shifty keyword add`). Paste a list to add several at once, one a line or split at commas. A front window whose title has one, as a whole word in any case, is that
   project's (spaces and dashes inside it don't matter: `stand up` matches Standup and Stand-up), whatever repo it's in. Name a Rex session or tab for the project, or give the project
   the session's name. Reading titles needs the Accessibility permission.
 - **Rex tabs and sessions**: turn on **Follow Rex tabs and sessions** (Settings… → Auto-Switch →
@@ -377,8 +336,25 @@ Shifty knows where you are by:
 A repo links by its Situ ids if it has a `situ.toml`, else its git remote (so every clone
 matches), else its path.
 
+#### Ticket numbers
+
+Name a Rex session or tab for its Jira ticket, like `ABC-123`, and the ticket labels your time:
+
+- **Labels**: a timer auto-switch starts or switches to takes the ticket in the Rex tab or session
+  you're on as its timesheet label (the tab's ticket before its session's). Stay a while (the
+  auto-switch delay) on another ticket's tab or session and the running time splits where you
+  got there and takes the new ticket, without asking. A tab with no ticket keeps the label. A label
+  you typed is never replaced, and a meeting keeps its title.
+- **Ticket prefixes**: give a project its tickets' prefix (**Add Ticket Prefix…** in the link menu,
+  or `shifty ticket add`), and a ticket like `ABC-123` in the tab or session you're on tracks that
+  project, ahead of keywords. Where two projects share a prefix, a keyword picks between them, else
+  the repo. A prefix written in lowercase in a session name (`abc-123`) still counts; any other
+  ticket counts in capitals, as Jira writes them.
+- Tickets count only in Rex: a browser page about a ticket isn't working on it. Shifty doesn't
+  talk to Jira.
+
 A repo (or folder, or app) can link to several projects, like a library two projects work in.
-There, a keyword in the window's title picks; else the project you tracked most recently, so a
+There, a ticket prefix or a keyword in the window's title picks; else the project you tracked most recently, so a
 running timer on one of them stays put; else the one linked first.
 
 ### Teams meetings
@@ -500,21 +476,6 @@ start [<project>[/<workspace>]] -m <title>
                            Track a meeting until the next start
                            or stop
 meetings [<day>] [--last]  The week's meetings, by day
-focus                      What you're focusing on, and today's
-                           focus so far
-focus <note> [-p <project>[/<workspace>]]
-                           Set a focus: what you mean to work on.
-                           Time away under the detour cutoff is a
-                           detour; longer is off focus. Meetings
-                           pause it. Default project: the one
-                           you're tracking. A focus you had ends
-                           as switched
-focus done|switched        End the focus: you finished it, or
-                           moved on to something else
-focus drop                 Forget the focus, as if never set
-focus detour [<length>]    Show or set the detour cutoff
-                           (default 15m)
-focuses [<day>] [--last]   The week's focuses, by day
 stop                       Stop tracking
 log [--week] [--org <name>]
                            Time by project, today or the last 7
@@ -556,9 +517,19 @@ unlink --app <bundle id> [<project>]
                            The same for an app
 keyword add <project>[/<workspace>] <word>...
                            A window titled with <word> (a Rex
-                           session or tab, say) is <project>'s
-keyword remove <word>...   Stop matching <word>
+                           session or tab, say) is <project>'s.
+                           Several at once: split them at commas,
+                           or one a line in quotes
+keyword remove <word>...   Stop matching <word> (commas too)
 keywords                   List keywords and their projects
+ticket add <project>[/<workspace>] <prefix>
+                           A Rex tab or session with a ticket
+                           like ABC-123 is <project>'s, for
+                           prefix ABC. Any ticket number labels
+                           the work it's on
+ticket remove <prefix> [<project>]
+                           Stop matching <prefix>
+tickets                    List ticket prefixes and their projects
 hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
                            bar which folder your terminal is in
 hook rex                   Print a Lua script for `rex do` that
@@ -607,11 +578,9 @@ goal` shows the week against it, and `shifty goal off` turns it off. With a goal
 line like `This week: 14h 30m of your 20h 00m goal, 5h 30m left; 1h 30m after today's clock out.`,
 and `sheet` lists the goal with the week's totals.
 
-`shifty focus fix the export bug` sets a [focus](#focus) on the project you're tracking (`-p` picks
-another; no quotes needed), which labels that project's time from then on, `shifty focus` shows it and today's line (`Today: 2h 50m of 3h 00m on
-focus, 1 detour, 1h 00m in meetings.`), `shifty focus done` or `shifty focus switched` ends it, and
-`shifty focuses` lists the week's by day. `shifty focus detour 10m` changes the detour cutoff for
-the app too.
+`shifty keyword add docs "docs, api-docs, api-documents"` adds three keywords at once, and
+`shifty ticket add docs RD` sends Rex sessions and tabs named for RD tickets to docs. `shifty
+projects` shows each project's ticket prefix.
 
 Weeks start on Sunday unless the `week_start` setting is an ISO weekday (`1` for Monday). Days you
 don't work (the `work_days` setting) are hidden unless they have time on them.

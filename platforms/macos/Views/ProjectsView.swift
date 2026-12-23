@@ -437,8 +437,8 @@ final class CustomColor: NSObject {
   @objc private func changed(_ panel: NSColorPanel) { apply?(panel.color) }
 }
 
-/// Linking a project to the repos, folders, apps, and keywords auto-switch
-/// tracks it by. A repo can link to several projects.
+/// Linking a project to the repos, folders, apps, keywords, and ticket
+/// prefixes auto-switch tracks it by. A repo can link to several projects.
 struct LinkMenu: View {
   let model: ProjectsModel
   let project: ShiftStore.Project
@@ -452,7 +452,7 @@ struct LinkMenu: View {
     .menuStyle(.borderlessButton)
     .menuIndicator(.hidden)
     .fixedSize()
-    .help("Link a repo, folder, app, or keyword")
+    .help("Link a repo, folder, app, keyword, or ticket prefix")
   }
 
   @ViewBuilder static func items(model: ProjectsModel, project: ShiftStore.Project) -> some View {
@@ -464,8 +464,13 @@ struct LinkMenu: View {
         model.link(app: id, to: project.id)
       }
     }
-    Button("Add Keyword…") {
-      if let word = askKeyword(for: project.name) { model.link(keyword: word, to: project.id) }
+    Button("Add Keywords…") {
+      if let words = askKeywords(for: project.name) { model.link(keywords: words, to: project.id) }
+    }
+    Button("Add Ticket Prefix…") {
+      if let prefix = askTicketPrefix(for: project.name) {
+        model.link(ticketPrefix: prefix, to: project.id)
+      }
     }
     let links = model.links(of: project.id)
     if !links.isEmpty {
@@ -477,21 +482,51 @@ struct LinkMenu: View {
     }
   }
 
-  /// A word or phrase that names the project in a window's title.
-  private static func askKeyword(for name: String) -> String? {
+  /// Words or phrases that name the project in a window's title, pasted
+  /// in: one a line, or split at commas.
+  private static func askKeywords(for name: String) -> String? {
     let alert = NSAlert()
-    alert.messageText = "Add a keyword for \(name)"
+    alert.messageText = "Add keywords for \(name)"
     alert.informativeText =
-      "When a window's title has this word, like a Rex session or tab named for the project, auto-switch tracks \(name). It beats a repo's links."
+      "When a window's title has one of these, like a Rex session or tab named for the project, auto-switch tracks \(name). They beat a repo's links. Put each on its own line, or between commas: a list pasted in works."
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 110))
+    scroll.hasVerticalScroller = true
+    scroll.borderType = .bezelBorder
+    let text = NSTextView(frame: scroll.contentView.bounds)
+    text.isRichText = false
+    text.isAutomaticQuoteSubstitutionEnabled = false
+    text.isAutomaticDashSubstitutionEnabled = false
+    text.isAutomaticTextReplacementEnabled = false
+    text.font = .systemFont(ofSize: NSFont.systemFontSize)
+    text.autoresizingMask = [.width]
+    text.isVerticallyResizable = true
+    text.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+    text.textContainer?.widthTracksTextView = true
+    scroll.documentView = text
+    alert.accessoryView = scroll
+    alert.addButton(withTitle: "Add")
+    alert.addButton(withTitle: "Cancel")
+    alert.window.initialFirstResponder = text
+    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+    let words = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+    return words.isEmpty ? nil : words
+  }
+
+  /// A ticket prefix, like ABC for tickets ABC-123.
+  private static func askTicketPrefix(for name: String) -> String? {
+    let alert = NSAlert()
+    alert.messageText = "Add a ticket prefix for \(name)"
+    alert.informativeText =
+      "When the Rex tab or session you're on has a ticket with this prefix, like ABC-123 for ABC, auto-switch tracks \(name), and the ticket labels the time. It beats keywords."
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-    field.placeholderString = name.lowercased()
+    field.placeholderString = "ABC"
     alert.accessoryView = field
     alert.addButton(withTitle: "Add")
     alert.addButton(withTitle: "Cancel")
     alert.window.initialFirstResponder = field
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-    let word = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-    return word.isEmpty ? nil : word
+    let prefix = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+    return prefix.isEmpty ? nil : prefix
   }
 
   /// A folder, or an app in Applications.
@@ -515,12 +550,13 @@ struct LinkMenu: View {
 }
 
 /// How a link reads: a repo by name, a folder by name, an app by its name,
-/// a keyword in quotes.
+/// a keyword in quotes, a ticket prefix as its tickets start.
 enum LinkName {
   static func name(_ link: ShiftStore.Link) -> String {
     switch link.provider {
     case "app": return appName(link.externalId)
     case "keyword": return "“\(link.externalId)”"
+    case "ticket": return "\(link.externalId)-…"
     case "situ": return "Situ \(link.kind)"
     default: return (link.externalId as NSString).lastPathComponent
     }
@@ -531,6 +567,7 @@ enum LinkName {
     switch link.provider {
     case "app": return appName(link.externalId)
     case "keyword": return "Keyword “\(link.externalId)”"
+    case "ticket": return "Tickets \(link.externalId)-…"
     case "situ": return "Situ \(link.kind) \(link.externalId)"
     case "folder": return (link.externalId as NSString).abbreviatingWithTildeInPath
     default: return link.externalId

@@ -13,8 +13,6 @@ struct PopoverView: View {
   let tracking: TrackingModel?
   /// Following where you work; nil without the store.
   let autoSwitch: AutoSwitchModel?
-  /// What you mean to work on; nil without the store.
-  let focus: FocusModel?
   /// Opens the main window; nil without the store.
   let openTimesheet: (() -> Void)?
   let openSettings: () -> Void
@@ -25,7 +23,7 @@ struct PopoverView: View {
   init(
     updater: SPUUpdater, model: ShiftModel, preferences: Preferences, loginItem: LoginItem,
     tracking: TrackingModel? = nil, autoSwitch: AutoSwitchModel? = nil,
-    focus: FocusModel? = nil, openTimesheet: (() -> Void)? = nil,
+    openTimesheet: (() -> Void)? = nil,
     openSettings: @escaping () -> Void, clocked: @escaping (ClockEvent) -> Void = { _ in }
   ) {
     self.updater = updater
@@ -34,7 +32,6 @@ struct PopoverView: View {
     self.loginItem = loginItem
     self.tracking = tracking
     self.autoSwitch = autoSwitch
-    self.focus = focus
     self.openTimesheet = openTimesheet
     self.openSettings = openSettings
     self.clocked = clocked
@@ -83,9 +80,6 @@ struct PopoverView: View {
       }
 
       if let tracking {
-        if let focus {
-          FocusSection(focus: focus, tracking: tracking)
-        }
         TrackingSection(tracking: tracking, autoSwitch: autoSwitch)
       }
 
@@ -137,7 +131,6 @@ struct PopoverView: View {
       // Nothing observes the clock, so check for a finished shift on open.
       model.rollOverIfStale()
       tracking?.reload()
-      focus?.reload()
       // Login items can also be changed in System Settings.
       loginItem.refresh()
     }

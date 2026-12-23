@@ -294,6 +294,9 @@ final class ShiftStore {
     var meetingId: UUID? = nil
     /// On a meeting: it needs your attention, so nothing layers over it.
     var focus: Bool? = nil
+    /// The ticket (like ABC-123) that filled its label, if one did: while
+    /// the note still reads as it, another ticket can replace it.
+    var ticket: String? = nil
 
     var start: Date { date(inTs) }
     /// nil while it's running.
@@ -507,6 +510,34 @@ final class ShiftStore {
     return UUID(out)
   }
 
+  /// Starts tracking at `start` like `startEntry`, labeled with `ticket`
+  /// (from the Rex tab or session you're on) when there's no `note`.
+  @discardableResult
+  func startEntry(
+    project: UUID?, workspace: UUID?, note: String? = nil, ticket: String?, at start: Date
+  ) throws -> UUID {
+    var out = ShiftyId()
+    try withIds(project, workspace) { p, w in
+      try withOptionalCString(note) { n in
+        try withOptionalCString(ticket) { t in
+          try check(shifty_start_ticket(handle, p, w, n, t, ts(start), &out))
+        }
+      }
+    }
+    return UUID(out)
+  }
+
+  /// Labels the running work with `ticket` from `at`, splitting it there
+  /// (unless it just began). A typed label and a meeting's title stay.
+  /// Returns whether the label changed.
+  @discardableResult
+  func labelRunning(ticket: String, at: Date, now: Date = Date()) throws -> Bool {
+    let result = shifty_label_running(handle, ticket, ts(at), ts(now))
+    if result == SHIFTY_NONE { return false }
+    try check(result)
+    return true
+  }
+
   /// Starts a meeting titled `title` at `start`, when the call began,
   /// stopping the running entry there. A workspace implies its project.
   @discardableResult
@@ -653,7 +684,7 @@ final class ShiftStore {
 
   /// What linked a place to its project.
   enum Via: String, Decodable {
-    case situ, git, folder, app, keyword
+    case situ, git, folder, app, keyword, ticket
   }
 
   /// A project to track: a project, and maybe one of its workspaces.
@@ -681,17 +712,26 @@ final class ShiftStore {
     var choices: Int = 0
     /// A Situ repo with ids to link by.
     var situ: Bool = false
+    /// The ticket number in the title, like ABC-123, when tickets were
+    /// looked for. `via` is `.ticket` when its prefix picked the project.
+    var ticket: String?
 
     var target: Target? { projectId.map { Target(project: $0, workspace: workspaceId) } }
   }
 
   /// The place for `dir` (absolute) in the app `bundleID`, whose window is
-  /// titled `title`: a keyword in it picks the project.
-  func place(dir: String?, app bundleID: String?, title: String? = nil) throws -> Place {
+  /// titled `title`: a keyword in it picks the project. With `tickets`, a
+  /// ticket number in it too, which beats a keyword when a project has its
+  /// prefix.
+  func place(dir: String?, app bundleID: String?, title: String? = nil, tickets: Bool = false)
+    throws -> Place
+  {
     try json(Place()) { out, len in
       withOptionalCString(dir) { d in
         withOptionalCString(bundleID) { b in
-          withOptionalCString(title) { t in shifty_place_json(handle, d, b, t, out, len) }
+          withOptionalCString(title) { t in
+            shifty_place_json(handle, d, b, t, tickets ? 1 : 0, out, len)
+          }
         }
       }
     }
@@ -705,7 +745,7 @@ final class ShiftStore {
     try withIds(target.workspace, nil) { w, _ in
       try check(shifty_link_dir(handle, dir, ShiftyId(target.project), w, ts(now), &via))
     }
-    return [Via.situ, .git, .folder, .app, .keyword][Int(via)]
+    return [Via.situ, .git, .folder, .app, .keyword, .ticket][Int(via)]
   }
 
   func link(app bundleID: String, to target: Target, now: Date = Date()) throws {
@@ -719,6 +759,33 @@ final class ShiftStore {
   func link(keyword: String, to target: Target, now: Date = Date()) throws {
     try withIds(target.workspace, nil) { w, _ in
       try check(shifty_link_keyword(handle, keyword, ShiftyId(target.project), w, ts(now)))
+    }
+  }
+
+  /// Links each keyword in `text`, a pasted list (one a line, or split at
+  /// commas). Returns how many it kept and how many couldn't be keywords;
+  /// throws `SHIFTY_MISMATCH` if none could.
+  @discardableResult
+  func link(keywords text: String, to target: Target, now: Date = Date()) throws -> (
+    added: Int, skipped: Int
+  ) {
+    var added = 0
+    var skipped = 0
+    try withIds(target.workspace, nil) { w, _ in
+      try check(
+        shifty_link_keywords(
+          handle, text, ShiftyId(target.project), w, ts(now), &added, &skipped))
+    }
+    return (added, skipped)
+  }
+
+  /// Links a ticket prefix, kept uppercase (ABC): a ticket like ABC-123 in a
+  /// Rex tab or session is `target`'s. Throws `SHIFTY_MISMATCH` if it can't
+  /// be one.
+  func link(ticketPrefix prefix: String, to target: Target, now: Date = Date()) throws {
+    try withIds(target.workspace, nil) { w, _ in
+      try check(
+        shifty_link_ticket_prefix(handle, prefix, ShiftyId(target.project), w, ts(now)))
     }
   }
 
@@ -796,155 +863,11 @@ final class ShiftStore {
     return String(decoding: UnsafeRawBufferPointer(start: ptr, count: len), as: UTF8.self)
   }
 
-  // MARK: Focus
-
-  /// What you mean to work on, apart from what the timer tracks. Set by
-  /// hand, here or with `shifty focus`; nothing is forced.
-  struct Focus: Decodable, Equatable, Identifiable {
-    enum Outcome: String, Decodable, CaseIterable {
-      /// You finished it.
-      case done
-      /// You moved on to something else.
-      case switched
-    }
-
-    var id: UUID
-    var note: String
-    /// Time on this project is on focus; nil counts every project.
-    var projectId: UUID?
-    var inTs: Int64
-    var outTs: Int64?
-    var outcome: Outcome?
-
-    var start: Date { date(inTs) }
-    /// nil while it's the focus.
-    var end: Date? { outTs.map(date) }
-  }
-
-  /// What tracked time adds up to while focused. A stretch on other
-  /// projects under the detour cutoff is a detour; a longer one is off
-  /// focus. A meeting pauses the focus: it's counted apart.
-  struct FocusStats: Decodable, Equatable {
-    var focusSecs: Int64 = 0
-    var onSecs: Int64 = 0
-    var detours: Int = 0
-    var detourSecs: Int64 = 0
-    var drifts: Int = 0
-    var offSecs: Int64 = 0
-    var meetings: Int = 0
-    var meetingSecs: Int64 = 0
-    /// When the stretch away that runs now began, if it does.
-    var awaySince: Int64? = nil
-
-    var awayStart: Date? { awaySince.map(date) }
-  }
-
-  struct FocusRow: Decodable, Equatable, Identifiable {
-    var focus: Focus
-    var stats: FocusStats
-
-    var id: UUID { focus.id }
-  }
-
-  /// A day's focus: each focus open that day, counted within it, and the
-  /// sum.
-  struct FocusDay: Decodable, Equatable {
-    struct Sum: Decodable, Equatable {
-      var stats = FocusStats()
-      var focuses = 0
-      var done = 0
-      var switched = 0
-    }
-
-    var detourSecs: Int64 = 0
-    var focuses: [FocusRow] = []
-    var day = Sum()
-  }
-
-  /// Sets the focus. One you had ends now as `endPrevious`.
-  @discardableResult
-  func startFocus(
-    note: String, project: UUID?, endPrevious: Focus.Outcome = .switched, now: Date = Date()
-  ) throws -> UUID {
-    var out = ShiftyId()
-    try withIds(project, nil) { p, _ in
-      try check(shifty_start_focus(handle, note, p, Self.code(endPrevious), ts(now), &out))
-    }
-    return UUID(out)
-  }
-
-  /// Ends the focus at `at`, as `outcome`. Returns whether there was one.
-  @discardableResult
-  func endFocus(_ outcome: Focus.Outcome, at: Date = Date()) throws -> Bool {
-    let result = shifty_end_focus(handle, Self.code(outcome), ts(at))
-    if result == SHIFTY_NONE { return false }
-    try check(result)
-    return true
-  }
-
-  /// Changes a focus's note and project and, for one that ended, how
-  /// (nil keeps it).
-  func editFocus(
-    _ id: UUID, note: String, project: UUID?, outcome: Focus.Outcome? = nil, now: Date = Date()
-  ) throws {
-    try withIds(project, nil) { p, _ in
-      try check(
-        shifty_edit_focus(
-          handle, ShiftyId(id), note, p, outcome.map(Self.code) ?? -1, ts(now)))
-    }
-  }
-
-  /// Moves a focus's start and, for one that ended, its end (nil for one
-  /// still going). Throws a conflict if it would end before it starts,
-  /// start after `now`, or overlap another focus.
-  func setFocusTimes(_ id: UUID, start: Date, end: Date?, now: Date = Date()) throws {
-    try check(
-      shifty_set_focus_times(
-        handle, ShiftyId(id), ts(start), end.map(ts) ?? 0, end == nil ? 1 : 0, ts(now)))
-  }
-
-  /// Forgets a focus, as if it was never set.
-  func deleteFocus(_ id: UUID, now: Date = Date()) throws {
-    try check(shifty_delete_focus(handle, ShiftyId(id), ts(now)))
-  }
-
-  /// The focus, if one is set, and what it adds up to so far.
-  func currentFocus(now: Date = Date()) throws -> FocusRow? {
-    var ptr: UnsafeMutablePointer<CChar>?
-    var len = 0
-    let result = shifty_current_focus_json(handle, ts(now), &ptr, &len)
-    if result == SHIFTY_NONE { return nil }
-    try check(result)
-    defer { shifty_free(ptr, len) }
-    guard let ptr else { return nil }
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    return try decoder.decode(FocusRow.self, from: Data(bytes: ptr, count: len))
-  }
-
-  /// The focuses open during `range`, each counted within it, and the sum.
-  func focusDay(_ range: DateInterval, now: Date = Date()) throws -> FocusDay {
-    try json(FocusDay()) {
-      shifty_focus_day_json(handle, ts(range.start), ts(range.end), ts(now), $0, $1)
-    }
-  }
-
-  /// Focuses to go back to, newest first, one per note, leaving out the
-  /// one set now and ones you finished.
-  func recentFocuses(limit: Int = 3) throws -> [Focus] {
-    try json([Focus]()) { shifty_recent_focuses_json(handle, max(0, limit), $0, $1) }
-  }
-
-  private static func code(_ outcome: Focus.Outcome) -> Int32 {
-    switch outcome {
-    case .done: 0
-    case .switched: 1
-    }
-  }
-
-  private func withOptionalCString<R>(_ s: String?, _ body: (UnsafePointer<CChar>?) -> R) -> R {
-    guard let s else { return body(nil) }
-    return s.withCString(body)
+  private func withOptionalCString<R>(
+    _ s: String?, _ body: (UnsafePointer<CChar>?) throws -> R
+  ) rethrows -> R {
+    guard let s else { return try body(nil) }
+    return try s.withCString(body)
   }
 
   /// Passes optional ids to C as pointers, nil as NULL.

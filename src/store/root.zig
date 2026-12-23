@@ -15,7 +15,6 @@ const Stamp = core.local.Stamp;
 pub const sqlite = @import("sqlite.zig");
 pub const report = @import("report.zig");
 pub const sheet = @import("sheet.zig");
-pub const focus = @import("focus.zig");
 pub const ffi = @import("ffi.zig");
 const Blob = sqlite.Blob;
 
@@ -98,9 +97,9 @@ pub const Entry = struct {
     meeting_id: ?Uuid = null,
     /// On a meeting: it needs your attention, so nothing layers over it.
     focus: bool = false,
-    /// The focus whose note is its label, if one filled it. A label typed
-    /// by hand has none.
-    focus_id: ?Uuid = null,
+    /// The ticket (like ABC-123) that filled its label, if one did. A
+    /// label typed by hand has none, or no longer reads as it.
+    ticket: ?[]const u8 = null,
 };
 
 pub const Shift = struct {
@@ -262,6 +261,9 @@ pub const NewEntry = struct {
     kind: EntryKind = .work,
     /// See `Entry.meeting_id`.
     meeting_id: ?Uuid = null,
+    /// A ticket from where you're working (see `Entry.ticket`): with no
+    /// `note`, it's the label.
+    ticket: ?[]const u8 = null,
 };
 
 const migrations = [_][:0]const u8{
@@ -277,6 +279,7 @@ const migrations = [_][:0]const u8{
     @embedFile("migrations/0010_focus.sql"),
     @embedFile("migrations/0011_meeting_layers.sql"),
     @embedFile("migrations/0012_focus_labels.sql"),
+    @embedFile("migrations/0013_tickets.sql"),
 };
 
 pub const Store = struct {
@@ -648,18 +651,19 @@ pub const Store = struct {
         _ = try self.closeBreak(at.ts);
 
         const new: Uuid = .v7(self.io);
+        const ticket = if (e.kind == .work and isBlank(e.note)) e.ticket else null;
         try self.db.exec(
             \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz,
-            \\                     source, note, kind, meeting_id, created_ts, updated_ts)
-            \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            \\                     source, note, kind, meeting_id, ticket, created_ts, updated_ts)
+            \\VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         , .{
-            blob(&new),         optBlob(&project_id), optBlob(&e.workspace_id),
-            at.ts,              at.utc_offset_secs,   at.tz,
-            @tagName(e.source), e.note,               @tagName(e.kind),
-            optBlob(&e.meeting_id), at.ts,            at.ts,
+            blob(&new),             optBlob(&project_id), optBlob(&e.workspace_id),
+            at.ts,                  at.utc_offset_secs,   at.tz,
+            @tagName(e.source),     ticket orelse e.note, @tagName(e.kind),
+            optBlob(&e.meeting_id), ticket,               at.ts,
+            at.ts,
         });
         try self.inheritFocus(new);
-        try self.labelFromFocus(new);
 
         try self.commit();
         return new;
@@ -774,11 +778,6 @@ pub const Store = struct {
             \\WHERE id = ? AND kind = 'meeting' AND out_ts IS NULL AND meeting_id IS NULL
             \\  AND note IS NOT ?
         , .{ blob(&entry_id), edit.note }) != null;
-        // A running timer moved to another project, as an unassigned one
-        // given a project is, takes the focus's label if it's on it.
-        const moved = edit.out_ts == null and try self.oneInt(
-            \\SELECT 1 FROM entries WHERE id = ? AND out_ts IS NULL AND project_id IS NOT ?
-        , .{ blob(&entry_id), optBlob(&project_id) }) != null;
         try self.db.exec(
             \\UPDATE entries SET project_id = ?, workspace_id = ?, in_ts = ?, out_ts = ?, note = ?,
             \\                   updated_ts = ?
@@ -786,77 +785,60 @@ pub const Store = struct {
         , .{ optBlob(&project_id), optBlob(&edit.workspace_id), edit.in_ts, edit.out_ts, edit.note, now, blob(&entry_id) });
         if (self.db.changes() == 0) return error.NotFound;
         if (renamed) try self.inheritFocus(entry_id);
-        if (moved) try self.labelFromFocus(entry_id);
         try self.commit();
     }
 
-    /// A running entry that began this close to a focus change takes the
+    /// A running entry that began this close to a ticket change takes the
     /// change whole, rather than leaving a sliver before it.
     pub const label_grace_secs = 60;
 
-    /// Labels work `entry_id` with the set focus's note, if the focus is on
-    /// its project (any work, for a focus with no project). A label typed
-    /// by hand stays; one that's the focus's note already is taken as the
-    /// focus's, as when work picks up again after a meeting.
-    fn labelFromFocus(self: *Store, entry_id: Uuid) Error!void {
-        try self.db.exec(
-            \\UPDATE entries SET (note, focus_id) = (
-            \\    SELECT f.note, f.id FROM focuses f
-            \\    WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
-            \\      AND (f.project_id IS NULL OR f.project_id = entries.project_id))
-            \\WHERE id = ? AND kind = 'work'
-            \\  AND EXISTS (
-            \\    SELECT 1 FROM focuses f
-            \\    WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
-            \\      AND (f.project_id IS NULL OR f.project_id = entries.project_id)
-            \\      AND (entries.note IS NULL OR trim(entries.note) = '' OR entries.note = f.note))
-        , .{blob(&entry_id)});
-    }
-
-    /// After the focus changes at `at`: running work takes the set focus's
-    /// label if it's on the focus's project, and drops one a focus that
-    /// ended or moved gave it. A label typed by hand stays. The entry
-    /// splits at `at`, so the time before keeps its label, unless it began
-    /// within `label_grace_secs` of then.
-    fn relabelRunning(self: *Store, at: i64, now: i64) Error!void {
+    /// Labels the running work with `ticket` (like ABC-123) from `at`, when
+    /// you've moved to that ticket's tab or session. A label typed by hand
+    /// stays, and so does a meeting's title. The entry splits at `at`, so
+    /// the time before keeps its label, unless it began within
+    /// `label_grace_secs` of then. Returns whether the label changed.
+    pub fn labelRunning(self: *Store, ticket: []const u8, at: i64, now: i64) Error!bool {
+        const t = std.mem.trim(u8, ticket, " \t\r\n");
+        if (t.len == 0) return error.Conflict;
+        try self.begin();
+        errdefer self.rollback();
         var stmt = try self.db.prepare(
-            \\SELECT e.id, e.in_ts, e.focus_id,
-            \\       e.note IS NULL OR trim(e.note) = ''
-            \\         OR (e.focus_id IS NOT NULL
-            \\             AND e.note IS (SELECT note FROM focuses WHERE id = e.focus_id)),
-            \\       (SELECT f.id FROM focuses f
-            \\        WHERE f.out_ts IS NULL AND f.deleted_ts IS NULL
-            \\          AND (f.project_id IS NULL OR f.project_id = e.project_id))
-            \\FROM entries e WHERE e.out_ts IS NULL AND e.deleted_ts IS NULL AND e.kind = 'work'
+            \\SELECT id, in_ts,
+            \\       note IS NULL OR trim(note) = '' OR (ticket IS NOT NULL AND note IS ticket),
+            \\       ticket IS ?
+            \\FROM entries WHERE out_ts IS NULL AND deleted_ts IS NULL AND kind = 'work'
         );
         defer stmt.deinit();
-        if (!try stmt.step()) return;
+        try stmt.bindAll(.{t});
+        if (!try stmt.step()) {
+            try self.commit();
+            return false;
+        }
         const running = try id(stmt, 0);
         const in_ts = stmt.int(1);
-        const has = try optId(stmt, 2);
-        const ours = stmt.int(3) != 0;
-        const want = try optId(stmt, 4);
-        if (!ours) return;
-        if (has == null and want == null) return;
-        if (has != null and want != null and has.?.eql(want.?)) return;
-
+        const ours = stmt.int(2) != 0;
+        const same = stmt.int(3) != 0;
+        if (!ours or same) {
+            try self.commit();
+            return false;
+        }
         if (at <= in_ts + label_grace_secs) {
             try self.db.exec(
-                \\UPDATE entries SET note = (SELECT note FROM focuses WHERE id = ?1), focus_id = ?1,
-                \\                   updated_ts = ?2
-                \\WHERE id = ?3
-            , .{ optBlob(&want), now, blob(&running) });
-            return;
+                \\UPDATE entries SET note = ?1, ticket = ?1, updated_ts = ?2 WHERE id = ?3
+            , .{ t, now, blob(&running) });
+        } else {
+            try self.db.exec("UPDATE entries SET out_ts = ?, updated_ts = ? WHERE id = ?", .{ at, now, blob(&running) });
+            const new: Uuid = .v7(self.io);
+            try self.db.exec(
+                \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz, source,
+                \\                     note, kind, meeting_id, ticket, created_ts, updated_ts)
+                \\SELECT ?1, project_id, workspace_id, ?2, utc_offset_secs, tz, source,
+                \\       ?3, kind, meeting_id, ?3, ?4, ?4
+                \\FROM entries WHERE id = ?5
+            , .{ blob(&new), at, t, now, blob(&running) });
         }
-        try self.db.exec("UPDATE entries SET out_ts = ?, updated_ts = ? WHERE id = ?", .{ at, now, blob(&running) });
-        const new: Uuid = .v7(self.io);
-        try self.db.exec(
-            \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz, source,
-            \\                     note, kind, meeting_id, focus_id, created_ts, updated_ts)
-            \\SELECT ?1, project_id, workspace_id, ?2, utc_offset_secs, tz, source,
-            \\       (SELECT note FROM focuses WHERE id = ?3), kind, meeting_id, ?3, ?4, ?4
-            \\FROM entries WHERE id = ?5
-        , .{ blob(&new), at, optBlob(&want), now, blob(&running) });
+        try self.commit();
+        return true;
     }
 
     pub fn deleteEntry(self: *Store, entry_id: Uuid, now: i64) Error!void {
@@ -982,7 +964,7 @@ pub const Store = struct {
     fn queryEntries(self: *Store, arena: Allocator, comptime where: []const u8, values: anytype) Error![]Entry {
         var stmt = try self.db.prepare(
             \\SELECT id, project_id, workspace_id, in_ts, utc_offset_secs, tz, out_ts, source, note, kind,
-            \\       meeting_id, focus, focus_id
+            \\       meeting_id, focus, ticket
             \\FROM entries
         ++ "\n" ++ where);
         defer stmt.deinit();
@@ -1001,7 +983,7 @@ pub const Store = struct {
             .kind = std.meta.stringToEnum(EntryKind, stmt.bytes(9)) orelse return error.Corrupt,
             .meeting_id = try optId(stmt, 10),
             .focus = stmt.int(11) != 0,
-            .focus_id = try optId(stmt, 12),
+            .ticket = try stmt.optText(arena, 12),
         });
         return out.items;
     }
@@ -1283,13 +1265,12 @@ pub const Store = struct {
     /// Stops the running entry where a planned break on the open shift
     /// began, if one began after the entry started and by `now`: a class at
     /// 11 isn't project time, even if nobody stopped the timer. An entry
-    /// started during the break is work anyway and keeps running. The focus
-    /// ends there the same way. Returns the entry stopped, if any.
+    /// started during the break is work anyway and keeps running. Returns the
+    /// entry stopped, if any.
     pub fn stopForBreaks(self: *Store, arena: Allocator, now: i64) Error!?Uuid {
         try self.begin();
         errdefer self.rollback();
         const stopped = try self.stopRunningForBreaks(arena, now);
-        _ = try self.endFocusForBreaks(arena, now);
         try self.commit();
         return stopped;
     }
@@ -1316,7 +1297,6 @@ pub const Store = struct {
         try self.begin();
         errdefer self.rollback();
         _ = try self.stopRunningForBreaks(arena, now);
-        _ = try self.endFocusForBreaks(arena, now);
 
         try self.db.exec(
             \\UPDATE breaks SET deleted_ts = ?1, updated_ts = ?1
@@ -1374,7 +1354,6 @@ pub const Store = struct {
             \\SELECT id FROM shifts WHERE out_ts IS NULL AND deleted_ts IS NULL
         , .{}) orelse return error.NotFound;
         _ = try self.closeRunning(now);
-        _ = try self.closeFocusForBreak(now, now);
 
         const new: Uuid = .v7(self.io);
         try self.db.exec(
@@ -1436,7 +1415,6 @@ pub const Store = struct {
         }
         if (out_ts == null) {
             _ = try self.closeRunning(@max(in_ts, now));
-            _ = try self.closeFocusForBreak(in_ts, now);
         }
         try self.db.exec(
             \\INSERT INTO breaks (id, shift_id, in_ts, out_ts, created_ts, updated_ts)
@@ -1743,225 +1721,6 @@ pub const Store = struct {
         , .{ key, v, now }) else try self.db.exec("DELETE FROM settings WHERE key = ?", .{key});
     }
 
-    // ── Focus ─────────────────────────────────────────────────────────────
-
-    /// Sets the focus: `note` (trimmed; `Conflict` if empty), on
-    /// `project_id` if given. An open focus ends now as `end_previous`.
-    pub fn startFocus(self: *Store, note: []const u8, project_id: ?Uuid, end_previous: focus.Outcome, now: i64) Error!Uuid {
-        const text = std.mem.trim(u8, note, " \t\r\n");
-        if (text.len == 0) return error.Conflict;
-        try self.begin();
-        errdefer self.rollback();
-        _ = try self.closeFocus(end_previous, now);
-        const new: Uuid = .v7(self.io);
-        try self.db.exec(
-            \\INSERT INTO focuses (id, note, project_id, in_ts, created_ts, updated_ts)
-            \\VALUES (?, ?, ?, ?, ?4, ?4)
-        , .{ blob(&new), text, optBlob(&project_id), now });
-        try self.relabelRunning(now, now);
-        try self.commit();
-        return new;
-    }
-
-    /// Ends the focus now, as `outcome`. Returns its id, or null if there
-    /// was none.
-    pub fn endFocus(self: *Store, outcome: focus.Outcome, now: i64) Error!?Uuid {
-        try self.begin();
-        errdefer self.rollback();
-        const ended = try self.closeFocus(outcome, now);
-        try self.relabelRunning(now, now);
-        try self.commit();
-        return ended;
-    }
-
-    fn closeFocus(self: *Store, outcome: focus.Outcome, now: i64) Error!?Uuid {
-        const open_id = try self.oneId(
-            \\SELECT id FROM focuses WHERE out_ts IS NULL AND deleted_ts IS NULL
-        , .{}) orelse return null;
-        // A clock that went back ends it where it began.
-        try self.db.exec(
-            \\UPDATE focuses SET out_ts = max(in_ts, ?), outcome = ?, updated_ts = ?1 WHERE id = ?
-        , .{ now, @tagName(outcome), blob(&open_id) });
-        return open_id;
-    }
-
-    /// A break that began at `at` ends a focus set before it, as switched:
-    /// you stepped away before finishing. A focus set during the break
-    /// stays. Returns the focus ended, if any.
-    fn closeFocusForBreak(self: *Store, at: i64, now: i64) Error!?Uuid {
-        const open_id = try self.oneId(
-            \\SELECT id FROM focuses WHERE out_ts IS NULL AND deleted_ts IS NULL AND in_ts < ?
-        , .{at}) orelse return null;
-        try self.db.exec(
-            \\UPDATE focuses SET out_ts = ?, outcome = 'switched', updated_ts = ? WHERE id = ?
-        , .{ at, now, blob(&open_id) });
-        try self.relabelRunning(at, now);
-        return open_id;
-    }
-
-    /// Ends the focus where a break on the open shift began, planned or
-    /// not, if one began after the focus was set and by `now`, as Start
-    /// Break does. Returns the focus ended, if any.
-    fn endFocusForBreaks(self: *Store, arena: Allocator, now: i64) Error!?Uuid {
-        const set = try self.currentFocus(arena) orelse return null;
-        const shift = try self.currentShift(arena) orelse return null;
-        var at: ?i64 = null;
-        for (try self.breaks(arena, shift.id)) |b| {
-            if (b.in_ts > set.in_ts and b.in_ts <= now and (at == null or b.in_ts < at.?)) at = b.in_ts;
-        }
-        return self.closeFocusForBreak(at orelse return null, now);
-    }
-
-    /// The focus, if one is set. Allocated in `arena`.
-    pub fn currentFocus(self: *Store, arena: Allocator) Error!?focus.Focus {
-        const rows = try self.queryFocuses(arena,
-            \\WHERE out_ts IS NULL AND deleted_ts IS NULL
-        , .{});
-        return if (rows.len == 0) null else rows[0];
-    }
-
-    /// Focuses open at some point in `[from, to)`, oldest first. Allocated
-    /// in `arena`.
-    pub fn focusesBetween(self: *Store, arena: Allocator, from: i64, to: i64) Error![]focus.Focus {
-        return self.queryFocuses(arena,
-            \\WHERE deleted_ts IS NULL AND in_ts < ? AND (out_ts IS NULL OR out_ts > ?)
-            \\ORDER BY in_ts, rowid
-        , .{ to, from });
-    }
-
-    /// The last focuses set, newest first, one per note (ignoring case),
-    /// leaving out a note whose last focus was done: what you might go
-    /// back to. Allocated in `arena`.
-    pub fn recentFocuses(self: *Store, arena: Allocator, limit: usize) Error![]focus.Focus {
-        const rows = try self.queryFocuses(arena,
-            \\WHERE deleted_ts IS NULL ORDER BY in_ts DESC, rowid DESC LIMIT 100
-        , .{});
-        var out: std.ArrayList(focus.Focus) = .empty;
-        var seen: std.ArrayList([]const u8) = .empty;
-        outer: for (rows) |f| {
-            for (seen.items) |n| if (std.ascii.eqlIgnoreCase(n, f.note)) continue :outer;
-            try seen.append(arena, f.note);
-            if (f.out_ts == null or f.outcome == .done) continue;
-            try out.append(arena, f);
-            if (out.items.len == limit) break;
-        }
-        return out.items;
-    }
-
-    /// Changes a focus's note and project, and, for one that ended, how.
-    pub fn editFocus(self: *Store, focus_id: Uuid, note: []const u8, project_id: ?Uuid, outcome: ?focus.Outcome, now: i64) Error!void {
-        const text = std.mem.trim(u8, note, " \t\r\n");
-        if (text.len == 0) return error.Conflict;
-        try self.begin();
-        errdefer self.rollback();
-        // The labels it filled take the new name; ones changed by hand stay.
-        try self.db.exec(
-            \\UPDATE entries SET note = ?1, updated_ts = ?2
-            \\WHERE focus_id = ?3 AND deleted_ts IS NULL
-            \\  AND note IS (SELECT note FROM focuses WHERE id = ?3)
-        , .{ text, now, blob(&focus_id) });
-        try self.db.exec(
-            \\UPDATE focuses SET note = ?, project_id = ?,
-            \\    outcome = CASE WHEN out_ts IS NULL THEN NULL ELSE coalesce(?, outcome) END,
-            \\    updated_ts = ?
-            \\WHERE id = ? AND deleted_ts IS NULL
-        , .{ text, optBlob(&project_id), if (outcome) |o| @tagName(o) else null, now, blob(&focus_id) });
-        if (self.db.changes() == 0) return error.NotFound;
-        // On another project now, the running timer may be on it or off it.
-        try self.relabelRunning(now, now);
-        try self.commit();
-    }
-
-    /// Moves a focus's start and, for one that ended, its end. One still
-    /// going keeps going: `out_ts` must be null for it, and set for one
-    /// that ended. `Conflict` if it would end at or before it starts, start
-    /// after `now`, or overlap another focus, since one focus is set at a
-    /// time and a day's focus time would count twice.
-    pub fn setFocusTimes(self: *Store, focus_id: Uuid, in_ts: i64, out_ts: ?i64, now: i64) Error!void {
-        try self.begin();
-        errdefer self.rollback();
-        const running = try self.oneInt(
-            \\SELECT out_ts IS NULL FROM focuses WHERE id = ? AND deleted_ts IS NULL
-        , .{blob(&focus_id)}) orelse return error.NotFound;
-        if ((running != 0) != (out_ts == null)) return error.Conflict;
-        if (in_ts > now) return error.Conflict;
-        if (out_ts) |end| if (end <= in_ts) return error.Conflict;
-        if (try self.oneInt(
-            \\SELECT 1 FROM focuses
-            \\WHERE deleted_ts IS NULL AND id != ? AND in_ts < ? AND (out_ts IS NULL OR out_ts > ?)
-        , .{ blob(&focus_id), out_ts orelse std.math.maxInt(i64), in_ts }) != null) return error.Conflict;
-        try self.db.exec(
-            \\UPDATE focuses SET in_ts = ?, out_ts = ?, updated_ts = ? WHERE id = ?
-        , .{ in_ts, out_ts, now, blob(&focus_id) });
-        try self.commit();
-    }
-
-    /// Deletes a focus, as if it was never set: the labels it filled go
-    /// too, unless they were changed by hand.
-    pub fn deleteFocus(self: *Store, focus_id: Uuid, now: i64) Error!void {
-        try self.begin();
-        errdefer self.rollback();
-        try self.db.exec(
-            \\UPDATE entries SET note = NULL, focus_id = NULL, updated_ts = ?1
-            \\WHERE focus_id = ?2 AND deleted_ts IS NULL
-            \\  AND note IS (SELECT note FROM focuses WHERE id = ?2)
-        , .{ now, blob(&focus_id) });
-        try self.db.exec(
-            \\UPDATE focuses SET deleted_ts = ?, updated_ts = ?1 WHERE id = ? AND deleted_ts IS NULL
-        , .{ now, blob(&focus_id) });
-        if (self.db.changes() == 0) return error.NotFound;
-        try self.commit();
-    }
-
-    /// The detour cutoff: the shared setting, or the default.
-    pub fn detourSecs(self: *Store, arena: Allocator) Error!i64 {
-        const text = try self.setting(arena, focus.detour_setting) orelse return focus.default_detour_secs;
-        return focus.parseDetour(text) orelse focus.default_detour_secs;
-    }
-
-    /// The focus over `[from, to)`: each focus open then, and the day's
-    /// sum. Allocated in `arena`.
-    pub fn focusDay(self: *Store, arena: Allocator, from: i64, to: i64, now: i64) Error!FocusDay {
-        const focuses = try self.focusesBetween(arena, from, to);
-        if (focuses.len == 0) return .{ .detour_secs = try self.detourSecs(arena), .focuses = &.{}, .day = .{} };
-        var first = focuses[0].in_ts;
-        for (focuses) |f| first = @min(first, f.in_ts);
-        const entries = try self.entriesBetween(arena, @max(first, from), @min(to, now));
-        const cutoff = try self.detourSecs(arena);
-        const rows = try arena.alloc(FocusRow, focuses.len);
-        for (focuses, rows) |f, *r| r.* = .{ .focus = f, .stats = focus.stats(f, entries, cutoff, from, to, now) };
-        return .{ .detour_secs = cutoff, .focuses = rows, .day = focus.day(focuses, entries, cutoff, from, to, now) };
-    }
-
-    /// The focus, if one is set, with everything since it was. Allocated
-    /// in `arena`.
-    pub fn currentFocusRow(self: *Store, arena: Allocator, now: i64) Error!?FocusRow {
-        const f = try self.currentFocus(arena) orelse return null;
-        const entries = try self.entriesBetween(arena, f.in_ts, @max(now, f.in_ts + 1));
-        return .{ .focus = f, .stats = focus.stats(f, entries, try self.detourSecs(arena), f.in_ts, std.math.maxInt(i64), now) };
-    }
-
-    fn queryFocuses(self: *Store, arena: Allocator, comptime where: []const u8, values: anytype) Error![]focus.Focus {
-        var stmt = try self.db.prepare(
-            \\SELECT id, note, project_id, in_ts, out_ts, outcome FROM focuses
-        ++ "\n" ++ where);
-        defer stmt.deinit();
-        try stmt.bindAll(values);
-        var out: std.ArrayList(focus.Focus) = .empty;
-        while (try stmt.step()) {
-            const outcome: ?focus.Outcome = if (stmt.isNull(5)) null else std.meta.stringToEnum(focus.Outcome, stmt.bytes(5)) orelse return error.Corrupt;
-            try out.append(arena, .{
-                .id = try id(stmt, 0),
-                .note = try stmt.text(arena, 1),
-                .project_id = try optId(stmt, 2),
-                .in_ts = stmt.int(3),
-                .out_ts = stmt.optInt(4),
-                .outcome = outcome,
-            });
-        }
-        return out.items;
-    }
-
     // ── Links to other tools ──────────────────────────────────────────────
 
     /// Points another tool's id (e.g. Situ's `project_id`) at a project. An
@@ -2056,19 +1815,6 @@ pub const Store = struct {
     }
 };
 
-/// A focus and what it adds up to.
-pub const FocusRow = struct {
-    focus: focus.Focus,
-    stats: focus.Stats,
-};
-
-/// A day's focuses, each with what it adds up to that day, and the sum.
-pub const FocusDay = struct {
-    detour_secs: i64,
-    focuses: []const FocusRow,
-    day: focus.Day,
-};
-
 /// Another tool's id pointed at a project (see `Store.link`).
 pub const Link = struct {
     provider: []const u8,
@@ -2127,6 +1873,11 @@ test {
     _ = @import("ffi.zig");
     _ = @import("report.zig");
     _ = @import("sheet.zig");
-    _ = @import("focus.zig");
     _ = @import("tests.zig");
+}
+
+/// Whether a label is missing: null, or only spaces.
+fn isBlank(text: ?[]const u8) bool {
+    const t = text orelse return true;
+    return std.mem.trim(u8, t, " \t\r\n").len == 0;
 }

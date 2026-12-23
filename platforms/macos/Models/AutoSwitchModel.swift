@@ -9,6 +9,11 @@ import Observation
 /// With no timer running but on shift (not on a break), it offers to start
 /// one the same way. Places nothing links to change nothing.
 ///
+/// A ticket number in the Rex tab or session you're on (ABC-123) labels the
+/// work: a timer it starts or switches to takes it, and once you've stayed
+/// a while on another ticket, the running work splits there and takes the
+/// new one, without asking. A label you typed is never replaced.
+///
 /// A Teams call offers to log it as a meeting, from when the call began:
 /// an entry of its own, titled for the call, on the project a keyword in
 /// its title names, else on the running timer's. It waits for you rather
@@ -56,6 +61,8 @@ import Observation
     var kind: Kind = .place
     /// A meeting's title, for its entry's note.
     var meeting: String? = nil
+    /// The ticket where you are, for the new entry's label.
+    var ticket: String? = nil
     /// The meeting goes on the project already running.
     var logsHere: Bool { from == name }
   }
@@ -156,6 +163,12 @@ import Observation
   /// Projects you kept the timer from, until when.
   @ObservationIgnored private var kept: [ShiftStore.Target: Date] = [:]
   @ObservationIgnored private var undo: (() -> Void)?
+  /// The ticket where you've been since it last matched the running
+  /// work's, and since when.
+  @ObservationIgnored private var ticketCandidate: (ticket: String, since: Date)?
+  /// The last ticket labeling tried, on which entry: a typed label turns
+  /// it down, and it isn't asked again.
+  @ObservationIgnored private var ticketTried: (entry: UUID, ticket: String)?
   /// Projects this call has offered, so each is offered once a call.
   @ObservationIgnored private var offeredForMeeting: Set<ShiftStore.Target> = []
   /// What ran before you logged the call as a meeting, and the project it
@@ -195,26 +208,31 @@ import Observation
   }
 
   /// You're working at `place`, which is linked to `target`, or to nothing
-  /// (nil): that changes nothing.
-  func observe(_ target: ShiftStore.Target?, place: String, now: Date = Date()) {
+  /// (nil): that changes nothing but the label, from `ticket`.
+  func observe(
+    _ target: ShiftStore.Target?, place: String, ticket: String? = nil, now: Date = Date()
+  ) {
     defer { tick(now: now) }
     guard preferences.autoSwitch, !yields(), tracking.running != nil || onShiftSince() != nil
     else {
       candidate = nil
+      ticketCandidate = nil
       set(offer: nil)
       return
     }
     // A call's on: the meeting decides, unless you work through it.
     guard meeting == nil else {
       candidate = nil
+      ticketCandidate = nil
       return observeInCall(target, place: place, now: now)
     }
-    guard let target else { return }
+    guard let target else { return observeTicket(ticket, now: now) }
     if target == tracking.runningTarget {
       candidate = nil
       dropPlaceOffer()
-      return
+      return observeTicket(ticket, now: now)
     }
+    ticketCandidate = nil
     if let until = kept[target], until > now { return }
     if candidate?.target != target {
       candidate = (target, place, now)
@@ -231,7 +249,28 @@ import Observation
           tracking.label(project: $0.projectId, workspace: $0.workspaceId) ?? "No Project"
         },
         place: candidate.place, arrived: candidate.since,
-        deadline: now.addingTimeInterval(preferences.autoSwitchCountdown)))
+        deadline: now.addingTimeInterval(preferences.autoSwitchCountdown), ticket: ticket))
+  }
+
+  /// On the running work's project, or somewhere linked to nothing, with
+  /// `ticket` in view: once you've stayed on another ticket than the work's
+  /// a while (`Preferences.autoSwitchDelay`), the work takes it as its
+  /// label from when you got there. No ticket in view keeps the label.
+  private func observeTicket(_ ticket: String?, now: Date) {
+    guard let ticket, let running = tracking.running, !running.isMeeting,
+      running.ticket != ticket
+    else {
+      ticketCandidate = nil
+      return
+    }
+    if let tried = ticketTried, tried.entry == running.id, tried.ticket == ticket { return }
+    if ticketCandidate?.ticket != ticket { ticketCandidate = (ticket, now) }
+    guard let since = ticketCandidate?.since,
+      now.timeIntervalSince(since) >= preferences.autoSwitchDelay
+    else { return }
+    ticketTried = (running.id, ticket)
+    ticketCandidate = nil
+    tracking.label(ticket: ticket, since: since, now: now)
   }
 
   /// Where you work during a call you logged (see the type's notes).
@@ -443,9 +482,10 @@ import Observation
     } else if offer.starts {
       // Not from before you clocked in.
       let since = max(offer.arrived, onShiftSince() ?? offer.arrived)
-      undo = tracking.start(offer.target, since: since, now: now)
+      undo = tracking.start(offer.target, since: since, ticket: offer.ticket, now: now)
     } else {
-      undo = tracking.switchTo(offer.target, since: offer.arrived, now: now)
+      undo = tracking.switchTo(
+        offer.target, since: offer.arrived, ticket: offer.ticket, now: now)
     }
     guard let undo else { return }
     self.undo = undo

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The main window: the timesheet, meetings, breaks, projects, and focus, picked
+/// The main window: the timesheet, meetings, breaks, and projects, picked
 /// in a sidebar.
 /// Shifty lives in the menu bar; while this is open it's also a regular app
 /// with a Dock icon and menus (see `AppWindows`). It needs the store;
@@ -14,7 +14,6 @@ final class MainWindow: NSObject, NSWindowDelegate {
   private let preferences: Preferences
   private let shift: ShiftModel?
   private let autoSwitch: AutoSwitchModel?
-  private let focus: FocusModel?
   private let navigation = MainNavigation()
   private var window: NSWindow?
   /// The window's undo: timesheet changes, and typing in its fields.
@@ -22,7 +21,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
 
   init(
     store: ShiftStore, preferences: Preferences, shift: ShiftModel? = nil,
-    autoSwitch: AutoSwitchModel? = nil, focus: FocusModel? = nil
+    autoSwitch: AutoSwitchModel? = nil
   ) {
     timesheet = TimesheetModel(store: store, preferences: preferences)
     projects = ProjectsModel(store: store)
@@ -30,7 +29,6 @@ final class MainWindow: NSObject, NSWindowDelegate {
     self.preferences = preferences
     self.shift = shift
     self.autoSwitch = autoSwitch
-    self.focus = focus
     super.init()
     timesheet.undoManager = undoManager
     // A one-off break for today goes on the shift straight away: the
@@ -104,7 +102,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     let host = NSHostingController(
       rootView: MainView(
         timesheet: timesheet, projects: projects, oneOffs: oneOffs, preferences: preferences, shift: shift,
-        autoSwitch: autoSwitch, focus: focus, navigation: navigation))
+        autoSwitch: autoSwitch, navigation: navigation))
     // Let the views' .toolbar and titles fill the window's.
     host.sceneBridgingOptions = [.toolbars, .title]
     // Only hold the window to the content's minimum. By default SwiftUI
