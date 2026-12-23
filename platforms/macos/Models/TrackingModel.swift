@@ -12,6 +12,12 @@ import Observation
   /// The meeting the running entry is part of, by its first entry: the
   /// running meeting's, or the one work runs over as a layer.
   private(set) var call: ShiftStore.Entry?
+  /// Open tickets, last worked on first.
+  private(set) var tickets: [ShiftStore.Ticket] = []
+  /// The last few completed tickets, newest first, to reopen.
+  private(set) var doneTickets: [ShiftStore.Ticket] = []
+  /// Why the last ticket you set or completed didn't take, for the menu.
+  private(set) var ticketError: String?
 
   @ObservationIgnored let store: ShiftStore
   /// Whether work picked now goes over the running meeting as a layer: a
@@ -21,6 +27,9 @@ import Observation
   /// Runs after a change here: starting a timer ends a break, which the
   /// shift needs to pick up.
   @ObservationIgnored var didChange: (() -> Void)?
+  /// Runs after you set a ticket by hand: auto-switch then leaves the
+  /// ticket in view alone until you move to another.
+  @ObservationIgnored var didSetTicket: (() -> Void)?
 
   init(store: ShiftStore) {
     self.store = store
@@ -36,6 +45,11 @@ import Observation
       if sheet.organizations != organizations { organizations = sheet.organizations }
       let first = try callEntry(of: fresh, in: sheet, now: now)
       if first != call { call = first }
+      let all = try store.tickets(done: Self.doneShown, now: now)
+      let open = all.filter { !$0.isDone }
+      if open != tickets { tickets = open }
+      let done = all.filter(\.isDone)
+      if done != doneTickets { doneTickets = done }
     } catch {
       log("tracking reload:", error)
     }
@@ -211,6 +225,64 @@ import Observation
     }
     return changed
   }
+
+  /// How many completed tickets the menu offers to reopen.
+  static let doneShown = 5
+
+  /// The ticket labeling the running work, if one is: its label still
+  /// reads as the ticket that filled it.
+  var runningTicket: String? {
+    guard let running, !running.isMeeting, let ticket = running.ticket,
+      running.note == ticket
+    else { return nil }
+    return ticket
+  }
+
+  /// The open ticket `number`, with its time, if it's on the list.
+  func ticket(_ number: String) -> ShiftStore.Ticket? {
+    tickets.first { $0.number == number }
+  }
+
+  /// Sets the ticket you're on, typed in the menu bar: it labels the work
+  /// from now, over a typed label too. With nothing running it starts
+  /// tracking; a ticket whose prefix is linked to a project switches the
+  /// timer to that project. False, with `ticketError` set, if it didn't
+  /// take.
+  @discardableResult
+  func setTicket(_ raw: String, now: Date = Date()) -> Bool {
+    let number = raw.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !number.isEmpty else { return false }
+    guard number.count <= 32, !number.contains(where: \.isWhitespace) else {
+      ticketError = "A ticket is one word, like ABC-123."
+      return false
+    }
+    reload(now: now)
+    if running?.isMeeting == true {
+      ticketError = "Tickets label work, so set this one after the meeting."
+      return false
+    }
+    // The project its prefix is linked to, else the timer's own.
+    let place = try? store.place(dir: nil, app: nil, title: number, tickets: true)
+    let target = place?.via == .ticket ? place?.target : nil
+    let done: UUID? = write { try store.setTicket(number, target: target, at: now, now: now) }
+    ticketError = done == nil ? "Couldn't set \(number)." : nil
+    if done != nil { didSetTicket?() }
+    return done != nil
+  }
+
+  /// Completes `number`: the running work it labels loses the label from
+  /// now, and it leaves the list.
+  func completeTicket(_ number: String, now: Date = Date()) {
+    let done: Void? = write { try store.completeTicket(number, at: now, now: now) }
+    ticketError = done == nil ? "Couldn't complete \(number)." : nil
+  }
+
+  /// Opens a completed ticket again, without labeling anything.
+  func reopenTicket(_ number: String, now: Date = Date()) {
+    write { try store.reopenTicket(number, now: now) }
+  }
+
+  func clearTicketError() { ticketError = nil }
 
   /// Logs a meeting titled `title` for `target` from `since`, when the
   /// call began (clamped to after the running entry started, and not past

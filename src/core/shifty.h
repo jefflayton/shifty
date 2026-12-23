@@ -231,6 +231,29 @@ ShiftyResult shifty_start_ticket(ShiftyStore *store, const ShiftyId *project_id,
 // an empty ticket.
 ShiftyResult shifty_label_running(ShiftyStore *store, const char *ticket, int64_t at,
                                   int64_t now);
+// Sets the ticket you're on, typed in: it labels the running work from
+// `at` (splitting there unless the work began within a minute), over a
+// typed label too, and reopens the ticket if it was completed. With nothing
+// running it starts tracking `project_id` (or no project); with another
+// project than the running work's, it switches to it. Writes the labeled
+// entry. SHIFTY_CONFLICT for an empty ticket, one with a space or over 32
+// characters, or during a meeting.
+ShiftyResult shifty_set_ticket(ShiftyStore *store, const char *ticket,
+                               const ShiftyId *project_id, const ShiftyId *workspace_id,
+                               int64_t at, int64_t now, ShiftyId *out);
+// Completes a ticket: it leaves the open list, the running work it labels
+// loses the label from `at`, and Rex no longer brings it back until it's
+// set again. SHIFTY_NOT_FOUND if it isn't a ticket you've had.
+ShiftyResult shifty_complete_ticket(ShiftyStore *store, const char *ticket, int64_t at,
+                                    int64_t now);
+// Opens a completed ticket again, labeling nothing.
+ShiftyResult shifty_reopen_ticket(ShiftyStore *store, const char *ticket, int64_t now);
+// Writes the open tickets, last worked on first, then up to `done` of the
+// completed ones, last completed first, as UTF-8 JSON: [{"number", "created_ts",
+// "done_ts" (null while open), "seconds" (work labeled with it), "last_ts"
+// (null if none)}]. Release with shifty_free.
+ShiftyResult shifty_tickets_json(ShiftyStore *store, int64_t now, int32_t done, char **out,
+                                 size_t *len);
 // Starts a meeting titled `title` at `in_ts`, when the call began (at or
 // before now): the running entry stops there, and a break in progress ends.
 ShiftyResult shifty_start_meeting(ShiftyStore *store, const ShiftyId *project_id,
@@ -339,6 +362,12 @@ ShiftyResult shifty_link_keyword(ShiftyStore *store, const char *word, ShiftyId 
 ShiftyResult shifty_link_keywords(ShiftyStore *store, const char *text, ShiftyId project_id,
                                   const ShiftyId *workspace_id, int64_t now, size_t *added,
                                   size_t *skipped);
+// Makes `text` (one a line, or split at commas) the whole list of a
+// project's keywords: ones left out are unlinked from it (other projects
+// keep theirs), new ones linked; empty clears them. `added`, `removed`, and
+// `skipped` (pieces that can't be keywords) say what changed.
+ShiftyResult shifty_set_keywords(ShiftyStore *store, const char *text, ShiftyId project_id,
+                                 int64_t now, size_t *added, size_t *removed, size_t *skipped);
 // Links a ticket prefix (kept uppercase, like ABC): a ticket with it in a Rex
 // tab or session is the project's. SHIFTY_MISMATCH if it can't be one (a
 // letter, then 1 to 15 letters, digits, or underscores).

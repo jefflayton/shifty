@@ -266,8 +266,12 @@ Timesheet, Meetings, Breaks, or Projects in its sidebar (⌘1 to ⌘4).
   (Shifty as a calculator only) the settings are in Settings instead.
 - **Projects**: grouped by [organization](#organizations-and-personal-projects). Add one with the toolbar's **+** (⌘N), or from an organization's menu, rename a project by editing its name, click
   its color to pick another, and delete it from the trash button, its right-click menu, or Delete. Deleting a project keeps its time, with no
-  project. The link button (or right-click) links a repo, folder, app, keywords, or a
+  project. The link button (or right-click) links repos, folders, an app, keywords, or a
   [ticket prefix](#ticket-numbers) to it for auto-switch, and **Move To** moves it, with its time, to another organization.
+  **Link Repos or Folders…** takes several at once (⌘-click them), and **Link Repos in a Folder…**
+  lists the repos in a folder like `~/code` to tick the ones that are the project's.
+  **Edit Keywords…** shows the project's keywords one a line: add lines, or delete one to unlink
+  it. **Unlink** removes one link, all of its keywords, or **Choose Several…** to pick any number.
 
 ### Organizations and personal projects
 
@@ -317,7 +321,7 @@ Shifty knows where you are by:
 - **Editors** like VS Code and Zed: the folder the front window has open, which needs the
   Accessibility permission.
 - **Apps**: the app in front, for apps linked as a whole.
-- **Keywords**: words or phrases you give a project (**Add Keywords…** in the link menu, or
+- **Keywords**: words or phrases you give a project (**Edit Keywords…** in the link menu, or
   `shifty keyword add`). Paste a list to add several at once, one a line or split at commas. A front window whose title has one, as a whole word in any case, is that
   project's (spaces and dashes inside it don't matter: `stand up` matches Standup and Stand-up), whatever repo it's in. Name a Rex session or tab for the project, or give the project
   the session's name. Reading titles needs the Accessibility permission.
@@ -350,6 +354,16 @@ Name a Rex session or tab for its Jira ticket, like `ABC-123`, and the ticket la
   project, ahead of keywords. Where two projects share a prefix, a keyword picks between them, else
   the repo. A prefix written in lowercase in a session name (`abc-123`) still counts; any other
   ticket counts in capitals, as Jira writes them.
+- **In the menu bar**: type a ticket under Tracking and press **Start** (or Return): it labels
+  the work from then on, over a label you typed too. With no timer running it starts one; a
+  ticket whose prefix a project has switches the timer to that project. **Done** completes it:
+  the label ends there and the timer keeps going. The list button switches to another open
+  ticket, completes one, or reopens one you completed. While you stay on the Rex tab you were on
+  when you set a ticket, Rex leaves your ticket alone; moving to another tab with a ticket labels
+  the work as usual.
+- **Open tickets**: a ticket joins the list when it labels work, typed or from Rex, with its
+  time so far. Completing one keeps Rex from bringing it back; setting it again reopens it.
+  `shifty ticket start`, `shifty ticket done`, and `shifty tickets` do the same from the CLI.
 - Tickets count only in Rex: a browser page about a ticket isn't working on it. Shifty doesn't
   talk to Jira.
 
@@ -503,8 +517,9 @@ project delete <name>     Its time stays, unassigned
 workspace add <project> <name>
 clients                    List clients
 client add <name>
-link <project>[/<workspace>]
-                           Link the repo or folder you're in to a
+link <project>[/<workspace>] [<dir>...]
+                           Link the repo or folder you're in (or
+                           each <dir>, like ~/code/api-*) to a
                            project: by its Situ ids, else its git
                            remote, else its path. A repo can link
                            to several projects
@@ -520,8 +535,21 @@ keyword add <project>[/<workspace>] <word>...
                            session or tab, say) is <project>'s.
                            Several at once: split them at commas,
                            or one a line in quotes
-keyword remove <word>...   Stop matching <word> (commas too)
+keyword remove <word>... [--from <project>]
+                           Stop matching <word> (commas too), for
+                           every project or just <project>
+keyword clear <project>    Remove all of <project>'s keywords
 keywords                   List keywords and their projects
+ticket start <ticket> [<project>[/<workspace>]]
+                           Label the work with a ticket, like
+                           ABC-123, from now until it's done or
+                           another starts. Starts tracking if
+                           nothing runs; its prefix's project
+                           (or <project>) switches the timer
+ticket done [<ticket>]     Complete it (default: the running
+                           work's): its label ends now, and Rex
+                           won't bring it back
+ticket reopen <ticket>     Open a completed ticket again
 ticket add <project>[/<workspace>] <prefix>
                            A Rex tab or session with a ticket
                            like ABC-123 is <project>'s, for
@@ -529,7 +557,8 @@ ticket add <project>[/<workspace>] <prefix>
                            the work it's on
 ticket remove <prefix> [<project>]
                            Stop matching <prefix>
-tickets                    List ticket prefixes and their projects
+tickets [--all]            Open tickets (--all: completed too),
+                           then ticket prefixes and their projects
 hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
                            bar which folder your terminal is in
 hook rex                   Print a Lua script for `rex do` that
@@ -580,7 +609,9 @@ and `sheet` lists the goal with the week's totals.
 
 `shifty keyword add docs "docs, api-docs, api-documents"` adds three keywords at once, and
 `shifty ticket add docs RD` sends Rex sessions and tabs named for RD tickets to docs. `shifty
-projects` shows each project's ticket prefix.
+projects` shows each project's ticket prefix. `shifty ticket start RD-12` labels your work RD-12
+(on docs, from its prefix) until `shifty ticket done`. `shifty link docs ~/code/api-*` links every
+repo the glob matches.
 
 Weeks start on Sunday unless the `week_start` setting is an ISO weekday (`1` for Monday). Days you
 don't work (the `work_days` setting) are hidden unless they have time on them.

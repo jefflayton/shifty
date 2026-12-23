@@ -538,6 +538,53 @@ final class ShiftStore {
     return true
   }
 
+  /// A ticket you're on, like ABC-123: short-lived, unlike keywords.
+  struct Ticket: Decodable, Equatable, Identifiable {
+    var number: String
+    var createdTs: Int64
+    /// When it was completed; nil while open.
+    var doneTs: Int64?
+    /// Work labeled with it, a running entry counted up to now.
+    var seconds: Int64
+    /// When work on it last started; nil if none has.
+    var lastTs: Int64?
+
+    var id: String { number }
+    var isDone: Bool { doneTs != nil }
+  }
+
+  /// Open tickets, last worked on first, then up to `done` of the completed
+  /// ones, last completed first.
+  func tickets(done: Int = 0, now: Date = Date()) throws -> [Ticket] {
+    try json([Ticket]()) { shifty_tickets_json(handle, ts(now), Int32(done), $0, $1) }
+  }
+
+  /// Sets the ticket you're on: it labels the running work from `at`, over
+  /// a typed label too, and reopens it if completed. With nothing running
+  /// it starts tracking `target` (or no project); with another project
+  /// than the running work's, it switches to it. Returns the labeled entry.
+  /// Throws `SHIFTY_CONFLICT` for a ticket that can't be one (empty, a
+  /// space in it, over 32 characters), or during a meeting.
+  @discardableResult
+  func setTicket(_ ticket: String, target: Target?, at: Date, now: Date = Date()) throws -> UUID {
+    var out = ShiftyId()
+    try withIds(target?.project, target?.workspace) { p, w in
+      try check(shifty_set_ticket(handle, ticket, p, w, ts(at), ts(now), &out))
+    }
+    return UUID(out)
+  }
+
+  /// Completes a ticket: the running work it labels loses the label from
+  /// `at`, and Rex no longer brings it back until it's set again.
+  func completeTicket(_ ticket: String, at: Date, now: Date = Date()) throws {
+    try check(shifty_complete_ticket(handle, ticket, ts(at), ts(now)))
+  }
+
+  /// Opens a completed ticket again, labeling nothing.
+  func reopenTicket(_ ticket: String, now: Date = Date()) throws {
+    try check(shifty_reopen_ticket(handle, ticket, ts(now)))
+  }
+
   /// Starts a meeting titled `title` at `start`, when the call began,
   /// stopping the running entry there. A workspace implies its project.
   @discardableResult
@@ -777,6 +824,21 @@ final class ShiftStore {
           handle, text, ShiftyId(target.project), w, ts(now), &added, &skipped))
     }
     return (added, skipped)
+  }
+
+  /// Makes `text` (one a line, or split at commas) the whole list of
+  /// `project`'s keywords: ones left out are unlinked from it (other
+  /// projects keep theirs), new ones linked. Empty clears them.
+  @discardableResult
+  func setKeywords(_ text: String, of project: UUID, now: Date = Date()) throws -> (
+    added: Int, removed: Int, skipped: Int
+  ) {
+    var added = 0
+    var removed = 0
+    var skipped = 0
+    try check(
+      shifty_set_keywords(handle, text, ShiftyId(project), ts(now), &added, &removed, &skipped))
+    return (added, removed, skipped)
   }
 
   /// Links a ticket prefix, kept uppercase (ABC): a ticket like ABC-123 in a

@@ -280,6 +280,7 @@ const migrations = [_][:0]const u8{
     @embedFile("migrations/0011_meeting_layers.sql"),
     @embedFile("migrations/0012_focus_labels.sql"),
     @embedFile("migrations/0013_tickets.sql"),
+    @embedFile("migrations/0014_ticket_list.sql"),
 };
 
 pub const Store = struct {
@@ -651,7 +652,11 @@ pub const Store = struct {
         _ = try self.closeBreak(at.ts);
 
         const new: Uuid = .v7(self.io);
-        const ticket = if (e.kind == .work and isBlank(e.note)) e.ticket else null;
+        var ticket = if (e.kind == .work and isBlank(e.note)) e.ticket else null;
+        if (ticket) |t| {
+            // A completed ticket labels nothing until it's set again.
+            if (try self.ticketDone(t)) ticket = null else try self.listTicket(t, at.ts);
+        }
         try self.db.exec(
             \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz,
             \\                     source, note, kind, meeting_id, ticket, created_ts, updated_ts)
@@ -794,51 +799,214 @@ pub const Store = struct {
 
     /// Labels the running work with `ticket` (like ABC-123) from `at`, when
     /// you've moved to that ticket's tab or session. A label typed by hand
-    /// stays, and so does a meeting's title. The entry splits at `at`, so
-    /// the time before keeps its label, unless it began within
+    /// stays, and so does a meeting's title, and a completed ticket labels
+    /// nothing (see `completeTicket`). The entry splits at `at`, so the
+    /// time before keeps its label, unless it began within
     /// `label_grace_secs` of then. Returns whether the label changed.
     pub fn labelRunning(self: *Store, ticket: []const u8, at: i64, now: i64) Error!bool {
         const t = std.mem.trim(u8, ticket, " \t\r\n");
         if (t.len == 0) return error.Conflict;
         try self.begin();
         errdefer self.rollback();
+        const run = try self.runningWork(t) orelse {
+            try self.commit();
+            return false;
+        };
+        if (!run.ours or run.same or try self.ticketDone(t)) {
+            try self.commit();
+            return false;
+        }
+        _ = try self.relabel(run, t, at, now);
+        try self.listTicket(t, now);
+        try self.commit();
+        return true;
+    }
+
+    /// The longest ticket number kept, like ABC-123.
+    pub const max_ticket = 32;
+
+    /// `raw` as a ticket number: trimmed and uppercase, written into `buf`;
+    /// null if it's empty, longer than `max_ticket`, or has a space in it.
+    pub fn ticketNumber(buf: *[max_ticket]u8, raw: []const u8) ?[]const u8 {
+        const t = std.mem.trim(u8, raw, " \t\r\n");
+        if (t.len == 0 or t.len > max_ticket) return null;
+        for (t) |c| if (std.ascii.isWhitespace(c) or std.ascii.isControl(c)) return null;
+        return std.ascii.upperString(buf[0..t.len], t);
+    }
+
+    pub const Ticket = struct {
+        number: []const u8,
+        created_ts: i64,
+        /// When it was completed; null while open.
+        done_ts: ?i64,
+        /// Work labeled with it, a running entry counted up to `now`.
+        seconds: i64,
+        /// When work on it last started; null if none has.
+        last_ts: ?i64,
+    };
+
+    /// Open tickets, last worked on (or set) first, then up to `done` of
+    /// the completed ones, last completed first. Allocated in `arena`.
+    pub fn tickets(self: *Store, arena: Allocator, now: i64, done: u32) Error![]Ticket {
         var stmt = try self.db.prepare(
-            \\SELECT id, in_ts,
+            \\SELECT t.number, t.created_ts, t.done_ts,
+            \\       coalesce(sum(max(0, coalesce(e.out_ts, ?1) - e.in_ts)), 0), max(e.in_ts)
+            \\FROM tickets t
+            \\LEFT JOIN entries e ON e.ticket = t.number AND e.note = t.number
+            \\     AND e.deleted_ts IS NULL AND e.kind = 'work'
+            \\WHERE t.done_ts IS NULL OR t.number IN (
+            \\    SELECT number FROM tickets WHERE done_ts IS NOT NULL ORDER BY done_ts DESC LIMIT ?2)
+            \\GROUP BY t.number
+            \\ORDER BY t.done_ts IS NOT NULL, coalesce(t.done_ts, 0) DESC,
+            \\         max(coalesce(max(e.in_ts), 0), t.updated_ts) DESC, t.number
+        );
+        defer stmt.deinit();
+        try stmt.bindAll(.{ now, @as(i64, done) });
+        var out: std.ArrayList(Ticket) = .empty;
+        while (try stmt.step()) try out.append(arena, .{
+            .number = try stmt.text(arena, 0),
+            .created_ts = stmt.int(1),
+            .done_ts = stmt.optInt(2),
+            .seconds = stmt.int(3),
+            .last_ts = stmt.optInt(4),
+        });
+        return out.items;
+    }
+
+    /// Sets the ticket you're on, typed in by you: `raw` (see
+    /// `ticketNumber`) labels the work from `at`, even over a label typed
+    /// by hand, and opens the ticket again if it was completed. The running
+    /// work splits at `at`, as `labelRunning` splits it. With nothing
+    /// running, it starts tracking `target` (or no project) at `at`; with
+    /// `target` another project than the running work's, it switches to it.
+    /// Returns the entry it labels. `Conflict` for a ticket that can't be
+    /// one, or during a meeting (tickets label work).
+    pub fn setTicket(self: *Store, raw: []const u8, target: ?Target, source: Source, at: Stamp, now: i64) Error!Uuid {
+        var buf: [max_ticket]u8 = undefined;
+        const t = ticketNumber(&buf, raw) orelse return error.Conflict;
+        try self.begin();
+        errdefer self.rollback();
+        if (try self.oneInt(
+            \\SELECT 1 FROM entries WHERE out_ts IS NULL AND deleted_ts IS NULL AND kind = 'meeting'
+        , .{})) |_| return error.Conflict;
+        try self.db.exec(
+            \\INSERT INTO tickets (number, created_ts, done_ts, updated_ts) VALUES (?1, ?2, NULL, ?2)
+            \\ON CONFLICT (number) DO UPDATE SET done_ts = NULL, updated_ts = excluded.updated_ts
+        , .{ t, now });
+        const run = try self.runningWork(t);
+        const switching = switching: {
+            const r = run orelse break :switching true;
+            const tg = target orelse break :switching false;
+            const p = r.project_id orelse break :switching true;
+            break :switching !p.eql(tg.project_id);
+        };
+        if (!switching) {
+            const r = run.?;
+            const labeled = if (r.same) r.id else try self.relabel(r, t, at.ts, now);
+            try self.commit();
+            return labeled;
+        }
+        try self.commit();
+        return self.startEntry(.{
+            .project_id = if (target) |tg| tg.project_id else null,
+            .workspace_id = if (target) |tg| tg.workspace_id else null,
+            .source = source,
+            .ticket = t,
+            .meeting_id = if (run) |r| r.meeting_id else null,
+        }, at);
+    }
+
+    /// Completes the ticket `raw`: it leaves the open list, and the running
+    /// work it labels loses the label from `at` (splitting there, as
+    /// `labelRunning` splits). Rex no longer brings it back; setting it
+    /// again reopens it. `NotFound` if it isn't a ticket you've had.
+    pub fn completeTicket(self: *Store, raw: []const u8, at: i64, now: i64) Error!void {
+        var buf: [max_ticket]u8 = undefined;
+        const t = ticketNumber(&buf, raw) orelse return error.NotFound;
+        try self.begin();
+        errdefer self.rollback();
+        try self.db.exec("UPDATE tickets SET done_ts = ?2, updated_ts = ?2 WHERE number = ?1", .{ t, now });
+        if (self.db.changes() == 0) return error.NotFound;
+        if (try self.runningWork(t)) |r| if (r.same) {
+            _ = try self.relabel(r, null, at, now);
+        };
+        try self.commit();
+    }
+
+    /// Opens a completed ticket again, without labeling anything.
+    /// `NotFound` if it isn't a ticket you've had.
+    pub fn reopenTicket(self: *Store, raw: []const u8, now: i64) Error!void {
+        var buf: [max_ticket]u8 = undefined;
+        const t = ticketNumber(&buf, raw) orelse return error.NotFound;
+        try self.db.exec("UPDATE tickets SET done_ts = NULL, updated_ts = ?2 WHERE number = ?1", .{ t, now });
+        if (self.db.changes() == 0) return error.NotFound;
+    }
+
+    fn ticketDone(self: *Store, ticket: []const u8) Error!bool {
+        const done = try self.oneInt("SELECT done_ts IS NOT NULL FROM tickets WHERE number = ?", .{ticket});
+        return (done orelse 0) != 0;
+    }
+
+    /// Adds `ticket` to the open list, if it isn't there already.
+    fn listTicket(self: *Store, ticket: []const u8, now: i64) Error!void {
+        try self.db.exec(
+            \\INSERT OR IGNORE INTO tickets (number, created_ts, updated_ts) VALUES (?1, ?2, ?2)
+        , .{ ticket, now });
+    }
+
+    const RunningWork = struct {
+        id: Uuid,
+        in_ts: i64,
+        project_id: ?Uuid,
+        meeting_id: ?Uuid,
+        /// Its label is blank or a ticket filled it: a ticket may replace it.
+        ours: bool,
+        /// It's labeled with the ticket asked about, by that ticket.
+        same: bool,
+    };
+
+    /// The running work (not a meeting), if any; `same` says whether
+    /// `ticket` labels it.
+    fn runningWork(self: *Store, ticket: []const u8) Error!?RunningWork {
+        var stmt = try self.db.prepare(
+            \\SELECT id, in_ts, project_id, meeting_id,
             \\       note IS NULL OR trim(note) = '' OR (ticket IS NOT NULL AND note IS ticket),
-            \\       ticket IS ?
+            \\       ticket IS ?1 AND note IS ?1
             \\FROM entries WHERE out_ts IS NULL AND deleted_ts IS NULL AND kind = 'work'
         );
         defer stmt.deinit();
-        try stmt.bindAll(.{t});
-        if (!try stmt.step()) {
-            try self.commit();
-            return false;
-        }
-        const running = try id(stmt, 0);
-        const in_ts = stmt.int(1);
-        const ours = stmt.int(2) != 0;
-        const same = stmt.int(3) != 0;
-        if (!ours or same) {
-            try self.commit();
-            return false;
-        }
-        if (at <= in_ts + label_grace_secs) {
+        try stmt.bindAll(.{ticket});
+        if (!try stmt.step()) return null;
+        return .{
+            .id = try id(stmt, 0),
+            .in_ts = stmt.int(1),
+            .project_id = try optId(stmt, 2),
+            .meeting_id = try optId(stmt, 3),
+            .ours = stmt.int(4) != 0,
+            .same = stmt.int(5) != 0,
+        };
+    }
+
+    /// Labels running work `run` with ticket `label` (null: no label) from
+    /// `at`: in place if it began within `label_grace_secs` of then, else
+    /// split there. Returns the entry that has the label.
+    fn relabel(self: *Store, run: RunningWork, label: ?[]const u8, at: i64, now: i64) Error!Uuid {
+        if (at <= run.in_ts + label_grace_secs) {
             try self.db.exec(
                 \\UPDATE entries SET note = ?1, ticket = ?1, updated_ts = ?2 WHERE id = ?3
-            , .{ t, now, blob(&running) });
-        } else {
-            try self.db.exec("UPDATE entries SET out_ts = ?, updated_ts = ? WHERE id = ?", .{ at, now, blob(&running) });
-            const new: Uuid = .v7(self.io);
-            try self.db.exec(
-                \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz, source,
-                \\                     note, kind, meeting_id, ticket, created_ts, updated_ts)
-                \\SELECT ?1, project_id, workspace_id, ?2, utc_offset_secs, tz, source,
-                \\       ?3, kind, meeting_id, ?3, ?4, ?4
-                \\FROM entries WHERE id = ?5
-            , .{ blob(&new), at, t, now, blob(&running) });
+            , .{ label, now, blob(&run.id) });
+            return run.id;
         }
-        try self.commit();
-        return true;
+        try self.db.exec("UPDATE entries SET out_ts = ?, updated_ts = ? WHERE id = ?", .{ at, now, blob(&run.id) });
+        const new: Uuid = .v7(self.io);
+        try self.db.exec(
+            \\INSERT INTO entries (id, project_id, workspace_id, in_ts, utc_offset_secs, tz, source,
+            \\                     note, kind, meeting_id, ticket, created_ts, updated_ts)
+            \\SELECT ?1, project_id, workspace_id, ?2, utc_offset_secs, tz, source,
+            \\       ?3, kind, meeting_id, ?3, ?4, ?4
+            \\FROM entries WHERE id = ?5
+        , .{ blob(&new), at, label, now, blob(&run.id) });
+        return new;
     }
 
     pub fn deleteEntry(self: *Store, entry_id: Uuid, now: i64) Error!void {

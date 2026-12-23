@@ -39,6 +39,9 @@ struct TrackingSection: View {
       if let running, running.isMeeting || running.isLayered {
         MeetingLine(tracking: tracking, autoSwitch: autoSwitch, running: running)
       }
+      if running?.isMeeting != true {
+        TicketLine(tracking: tracking)
+      }
       if let autoSwitch, let here = autoSwitch.unlinked, let running,
         let name = tracking.label(project: running.projectId, workspace: running.workspaceId)
       {
@@ -57,6 +60,146 @@ struct TrackingSection: View {
         .font(.caption)
       }
     }
+  }
+}
+
+/// The ticket you're on, like ABC-123: type one to label the work from
+/// now (it starts the timer if none runs), Done when it's finished. Other
+/// open tickets are a click away.
+struct TicketLine: View {
+  let tracking: TrackingModel
+
+  @State private var typed = ""
+  /// Typing another ticket while one labels the work.
+  @State private var adding = false
+  @FocusState private var fieldFocused: Bool
+
+  var body: some View {
+    let current = tracking.runningTicket
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 6) {
+        Image(systemName: "ticket")
+          .foregroundStyle(.secondary)
+          .frame(width: 14)
+        if let current, !adding {
+          Text(current)
+            .fontWeight(.medium)
+            .lineLimit(1)
+            .textSelection(.enabled)
+          if let seconds = tracking.ticket(current)?.seconds, seconds >= 60 {
+            Text(ShiftSummary.duration(TimeInterval(seconds)))
+              .monospacedDigit()
+              .foregroundStyle(.secondary)
+              .help("Time on \(current) so far")
+          }
+          Spacer(minLength: 8)
+          TicketMenu(tracking: tracking, current: current)
+          Button {
+            adding = true
+            fieldFocused = true
+          } label: {
+            Image(systemName: "plus")
+          }
+          .buttonStyle(.borderless)
+          .help("Start another ticket")
+          .accessibilityLabel("Start another ticket")
+          Button("Done") {
+            tracking.completeTicket(current)
+          }
+          .controlSize(.small)
+          .help("Complete \(current): its label ends now, and it leaves the list")
+        } else {
+          TextField("Ticket, like ABC-123", text: $typed)
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.small)
+            .focused($fieldFocused)
+            .onSubmit(start)
+            .onExitCommand(perform: cancel)
+            .onChange(of: typed) { _, _ in tracking.clearTicketError() }
+          Button("Start", action: start)
+            .controlSize(.small)
+            .disabled(typed.trimmingCharacters(in: .whitespaces).isEmpty)
+            .help("Label the work with this ticket from now")
+          if !tracking.tickets.isEmpty || !tracking.doneTickets.isEmpty {
+            TicketMenu(tracking: tracking, current: current)
+          }
+          if adding {
+            Button(action: cancel) {
+              Image(systemName: "xmark")
+            }
+            .buttonStyle(.borderless)
+            .help("Keep \(current ?? "the ticket")")
+            .accessibilityLabel("Cancel")
+          }
+        }
+      }
+      if let error = tracking.ticketError {
+        Text(error)
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
+    }
+  }
+
+  private func start() {
+    guard tracking.setTicket(typed) else { return }
+    typed = ""
+    adding = false
+    fieldFocused = false
+  }
+
+  private func cancel() {
+    typed = ""
+    adding = false
+    tracking.clearTicketError()
+  }
+}
+
+/// Open tickets to switch to or complete, and recently completed ones to
+/// reopen.
+private struct TicketMenu: View {
+  let tracking: TrackingModel
+  /// The ticket labeling the work now, left out of switching.
+  let current: String?
+
+  var body: some View {
+    let others = tracking.tickets.filter { $0.number != current }
+    Menu {
+      if !others.isEmpty {
+        Section("Switch To") {
+          ForEach(others) { ticket in
+            Button(Self.title(ticket)) { _ = tracking.setTicket(ticket.number) }
+          }
+        }
+      }
+      if !tracking.tickets.isEmpty {
+        Menu("Complete") {
+          ForEach(tracking.tickets) { ticket in
+            Button(Self.title(ticket)) { tracking.completeTicket(ticket.number) }
+          }
+        }
+      }
+      if !tracking.doneTickets.isEmpty {
+        Menu("Reopen") {
+          ForEach(tracking.doneTickets) { ticket in
+            Button(Self.title(ticket)) { tracking.reopenTicket(ticket.number) }
+          }
+        }
+      }
+    } label: {
+      Image(systemName: "list.bullet")
+    }
+    .menuStyle(.borderlessButton)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Your open tickets")
+    .accessibilityLabel("Open tickets")
+  }
+
+  /// `ABC-123 · 1h 5m`, or just the number before any time.
+  static func title(_ ticket: ShiftStore.Ticket) -> String {
+    guard ticket.seconds >= 60 else { return ticket.number }
+    return "\(ticket.number) · \(ShiftSummary.duration(TimeInterval(ticket.seconds)))"
   }
 }
 

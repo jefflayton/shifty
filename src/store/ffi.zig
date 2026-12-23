@@ -747,6 +747,46 @@ export fn shifty_label_running(h: *Handle, ticket: [*:0]const u8, at: i64, now: 
     return if (changed) .ok else .none;
 }
 
+/// Sets the ticket you're on (see `Store.setTicket`): labels the running
+/// work from `at`, over a typed label too; starts tracking the project
+/// given (or none) if nothing runs; switches to it if it's another
+/// project. Writes the labeled entry's id. `conflict` for a ticket that
+/// can't be one, or during a meeting.
+export fn shifty_set_ticket(h: *Handle, ticket: [*:0]const u8, project_id: ?*const Id, workspace_id: ?*const Id, at: i64, now: i64, out: *Id) Result {
+    var tz_buf: local.TzBuf = undefined;
+    const tz = local.tzName(h.threaded.io(), if (std.c.getenv("TZ")) |v| std.mem.span(v) else null, &tz_buf);
+    const target: ?store.Target = if (optId(project_id)) |p| .{ .project_id = p, .workspace_id = optId(workspace_id) } else null;
+    const entry = h.store.setTicket(std.mem.span(ticket), target, .menubar, .{ .ts = at, .utc_offset_secs = local.utcOffset(at), .tz = tz }, now) catch |e| return result(e);
+    out.* = .{ .bytes = entry.bytes };
+    return .ok;
+}
+
+/// Completes a ticket: the running work it labels loses the label from
+/// `at`. `not_found` if it isn't a ticket you've had.
+export fn shifty_complete_ticket(h: *Handle, ticket: [*:0]const u8, at: i64, now: i64) Result {
+    h.store.completeTicket(std.mem.span(ticket), at, now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Opens a completed ticket again, labeling nothing.
+export fn shifty_reopen_ticket(h: *Handle, ticket: [*:0]const u8, now: i64) Result {
+    h.store.reopenTicket(std.mem.span(ticket), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Writes the open tickets, last worked on first, then up to `done` of the
+/// completed ones, last completed first, as a UTF-8 JSON array of
+/// {"number","created_ts","done_ts","seconds","last_ts"} into a new buffer;
+/// release it with `shifty_free`.
+export fn shifty_tickets_json(h: *Handle, now: i64, done: i32, out: *?[*]u8, len: *usize) Result {
+    out.* = null;
+    len.* = 0;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const list = h.store.tickets(arena.allocator(), now, @intCast(@max(done, 0))) catch |e| return result(e);
+    return writeJson(list, out, len);
+}
+
 /// Starts a meeting titled `title` at `in_ts`, when the call began: the
 /// running entry stops there, as `shifty_start_entry` stops it now.
 export fn shifty_start_meeting(h: *Handle, project_id: ?*const Id, workspace_id: ?*const Id, title: ?[*:0]const u8, in_ts: i64, out: *Id) Result {
@@ -1083,6 +1123,32 @@ test "C API - meetings" {
     try testing.expectEqual(2400, entries[1].out_ts.?);
     try testing.expectEqualStrings("meeting", entries[2].kind);
     try testing.expectEqualStrings("Planning", entries[2].note.?);
+}
+
+test "C API - tickets set, listed, and completed" {
+    var h: ?*Handle = null;
+    try testing.expectEqual(Result.ok, shifty_store_open(":memory:", &h));
+    defer shifty_store_close(h);
+    const s = h.?;
+    var project: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_create_project(s, "Billing", null, null, null, 0, &project));
+    var entry: Id = undefined;
+    try testing.expectEqual(Result.ok, shifty_set_ticket(s, "abc-1", &project, null, 0, 0, &entry));
+    try testing.expectEqual(Result.conflict, shifty_set_ticket(s, "a b", null, null, 10, 10, &entry));
+
+    var out: ?[*]u8 = null;
+    var len: usize = 0;
+    try testing.expectEqual(Result.ok, shifty_tickets_json(s, 600, 0, &out, &len));
+    defer shifty_free(out, len);
+    const parsed = try std.json.parseFromSlice([]const struct { number: []const u8, seconds: i64, done_ts: ?i64 }, testing.allocator, out.?[0..len], .{ .ignore_unknown_fields = true });
+    defer parsed.deinit();
+    try testing.expectEqual(1, parsed.value.len);
+    try testing.expectEqualStrings("ABC-1", parsed.value[0].number);
+    try testing.expectEqual(600, parsed.value[0].seconds);
+
+    try testing.expectEqual(Result.ok, shifty_complete_ticket(s, "ABC-1", 600, 600));
+    try testing.expectEqual(Result.not_found, shifty_complete_ticket(s, "XYZ-1", 600, 600));
+    try testing.expectEqual(Result.ok, shifty_reopen_ticket(s, "ABC-1", 700));
 }
 
 test "C API - ticket labels" {

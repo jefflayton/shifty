@@ -58,6 +58,35 @@ struct ProjectGroup: Identifiable {
   private(set) var links: [ShiftStore.Link] = []
   /// The last problem, shown until the next successful change.
   private(set) var error: String?
+  /// The links sheet open over the projects, if any.
+  var sheet: LinkSheet?
+
+  /// A sheet for linking or unlinking several things at once.
+  enum LinkSheet: Identifiable {
+    /// Every link of a project, to unlink several.
+    case links(project: UUID)
+    /// The repos in a folder, to link several to a project.
+    case repos(project: UUID, folder: String, choices: [RepoChoice])
+
+    var id: String {
+      switch self {
+      case .links(let project): return "links/\(project)"
+      case .repos(let project, let folder, _): return "repos/\(project)/\(folder)"
+      }
+    }
+  }
+
+  /// A repo (or Situ folder) found in a folder, to tick and link.
+  struct RepoChoice: Identifiable, Hashable {
+    var path: String
+    var name: String
+    /// Already linked to the project the sheet is for.
+    var linked: Bool
+    /// The other project it's linked to, if one is.
+    var elsewhere: String?
+
+    var id: String { path }
+  }
 
   @ObservationIgnored let store: ShiftStore
 
@@ -263,6 +292,74 @@ struct ProjectGroup: Identifiable {
         "Added \(kept.added), and skipped \(kept.skipped) over 64 characters."
     }
     return true
+  }
+
+  /// `project`'s keywords, as kept (trimmed, lowercase).
+  func keywords(of project: UUID) -> [String] {
+    links(of: project).filter { $0.provider == "keyword" }.map(\.externalId)
+  }
+
+  /// Makes `text` (one a line, or split at commas) the whole list of
+  /// `project`'s keywords: ones left out are unlinked from it, new ones
+  /// linked. Other projects keep theirs.
+  @discardableResult
+  func setKeywords(_ text: String, of project: UUID) -> Bool {
+    guard let change = write({ try store.setKeywords(text, of: project) }) else { return false }
+    if change.skipped > 0 {
+      error = "Skipped \(change.skipped) over 64 characters."
+    }
+    return true
+  }
+
+  /// Unlinks each of `links` from its project.
+  func unlink(_ links: [ShiftStore.Link]) {
+    guard !links.isEmpty else { return }
+    write { for link in links { try store.unlink(link) } }
+  }
+
+  /// Links each folder in `dirs` to `project`, as `link(dir:to:)` does.
+  /// Returns how many it linked.
+  @discardableResult
+  func link(dirs: [String], to project: UUID) -> Int {
+    var linked = 0
+    var failed: [String] = []
+    for dir in dirs {
+      do {
+        _ = try store.link(dir: dir, to: .init(project: project))
+        linked += 1
+      } catch {
+        failed.append((dir as NSString).lastPathComponent)
+      }
+    }
+    reload()
+    error = failed.isEmpty ? nil : "Couldn't link \(failed.joined(separator: ", "))."
+    return linked
+  }
+
+  /// The repos in `folder`, one level down (a folder with `.git` or a Situ
+  /// `situ.toml`), by name; `folder` itself if it's one and holds none.
+  func repos(in folder: String, for project: UUID) -> [RepoChoice] {
+    let fm = FileManager.default
+    func isRepo(_ path: String) -> Bool {
+      fm.fileExists(atPath: (path as NSString).appendingPathComponent(".git"))
+        || fm.fileExists(atPath: (path as NSString).appendingPathComponent("situ.toml"))
+    }
+    var paths: [String] = []
+    for name in (try? fm.contentsOfDirectory(atPath: folder)) ?? [] where !name.hasPrefix(".") {
+      let path = (folder as NSString).appendingPathComponent(name)
+      var dir: ObjCBool = false
+      if fm.fileExists(atPath: path, isDirectory: &dir), dir.boolValue, isRepo(path) {
+        paths.append(path)
+      }
+    }
+    if paths.isEmpty && isRepo(folder) { paths = [folder] }
+    return paths.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.map { path in
+      let target = (try? store.place(dir: path, app: nil))?.target
+      let other = target.flatMap { $0.project == project ? nil : self.project($0.project)?.name }
+      return RepoChoice(
+        path: path, name: (path as NSString).lastPathComponent,
+        linked: target?.project == project, elsewhere: other)
+    }
   }
 
   /// Links a ticket prefix (ABC) to `project`: a ticket like ABC-123 in a

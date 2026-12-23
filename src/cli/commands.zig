@@ -97,8 +97,9 @@ pub const usage =
     \\  workspace add <project> <name>
     \\  clients                    List clients
     \\  client add <name>
-    \\  link <project>[/<workspace>]
-    \\                             Link the repo or folder you're in to a
+    \\  link <project>[/<workspace>] [<dir>...]
+    \\                             Link the repo or folder you're in (or
+    \\                             each <dir>, like ~/code/api-*) to a
     \\                             project: by its Situ ids, else its git
     \\                             remote, else its path. A repo can link
     \\                             to several projects
@@ -114,8 +115,21 @@ pub const usage =
     \\                             session or tab, say) is <project>'s.
     \\                             Several at once: split them at commas,
     \\                             or one a line in quotes
-    \\  keyword remove <word>...   Stop matching <word> (commas too)
+    \\  keyword remove <word>... [--from <project>]
+    \\                             Stop matching <word> (commas too), for
+    \\                             every project or just <project>
+    \\  keyword clear <project>    Remove all of <project>'s keywords
     \\  keywords                   List keywords and their projects
+    \\  ticket start <ticket> [<project>[/<workspace>]]
+    \\                             Label the work with a ticket, like
+    \\                             ABC-123, from now until it's done or
+    \\                             another starts. Starts tracking if
+    \\                             nothing runs; its prefix's project
+    \\                             (or <project>) switches the timer
+    \\  ticket done [<ticket>]     Complete it (default: the running
+    \\                             work's): its label ends now, and Rex
+    \\                             won't bring it back
+    \\  ticket reopen <ticket>     Open a completed ticket again
     \\  ticket add <project>[/<workspace>] <prefix>
     \\                             A Rex tab or session with a ticket
     \\                             like ABC-123 is <project>'s, for
@@ -123,7 +137,8 @@ pub const usage =
     \\                             the work it's on
     \\  ticket remove <prefix> [<project>]
     \\                             Stop matching <prefix>
-    \\  tickets                    List ticket prefixes and their projects
+    \\  tickets [--all]            Open tickets (--all: completed too),
+    \\                             then ticket prefixes and their projects
     \\  hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
     \\                             bar which folder your terminal is in
     \\  hook rex                   Print a Lua script for `rex do` that
@@ -1347,11 +1362,38 @@ fn link(c: *Ctx, args: []const [:0]const u8) !void {
         try place.linkApp(&c.db, args[1], target, c.now.ts);
         return c.out.print("Linked {s} to {s}.\n", .{ args[1], try label(c, target.project_id, target.workspace_id) });
     }
-    if (args.len != 1 or args[0][0] == '-') return c.fail("usage: shifty link <project>[/<workspace>], or link --app <bundle id> <project>", .{});
-    const dir = try cwd(c) orelse return c.fail("can't tell which directory this is", .{});
+    if (args.len < 1 or args[0][0] == '-') return c.fail("usage: shifty link <project>[/<workspace>] [<dir>...], or link --app <bundle id> <project>", .{});
     const target = try resolve(c, args[0]);
+    if (args.len == 1) {
+        const dir = try cwd(c) orelse return c.fail("can't tell which directory this is", .{});
+        return linkOne(c, dir, target);
+    }
+    // Several, like a shell glob over a folder of repos: link the ones that
+    // can be, and say which couldn't.
+    var failed: usize = 0;
+    for (args[1..]) |raw| {
+        const dir = std.fs.path.resolve(c.arena, &.{ try cwd(c) orelse ".", raw }) catch raw;
+        const isdir = isdir: {
+            var d = Io.Dir.cwd().openDir(c.io, dir, .{}) catch break :isdir false;
+            d.close(c.io);
+            break :isdir true;
+        };
+        if (!isdir) {
+            try c.out.print("Skipped {s}: not a folder.\n", .{raw});
+            failed += 1;
+            continue;
+        }
+        linkOne(c, dir, target) catch |e| switch (e) {
+            error.Reported => failed += 1,
+            else => return e,
+        };
+    }
+    if (failed == args.len - 1) return error.Reported;
+}
+
+fn linkOne(c: *Ctx, dir: []const u8, target: store.Target) !void {
     const via = place.linkDir(&c.db, c.io, c.arena, dir, target, c.now.ts) catch |e| switch (e) {
-        error.NoWorkspaceId => return c.fail("this Situ repo's {s} has no workspace_id to link to a workspace", .{situ.file_name}),
+        error.NoWorkspaceId => return c.fail("{s}: this Situ repo's {s} has no workspace_id to link to a workspace", .{ dir, situ.file_name }),
         else => return e,
     };
     const p = try place.resolve(&c.db, c.io, c.arena, dir, null, null, false);
@@ -1410,7 +1452,7 @@ fn gone(r: store.Error!void) bool {
 }
 
 fn keyword(c: *Ctx, args: []const [:0]const u8) !void {
-    const how = "usage: shifty keyword add <project>[/<workspace>] <word>..., or keyword remove <word>...";
+    const how = "usage: shifty keyword add <project>[/<workspace>] <word>..., keyword remove <word>... [--from <project>], or keyword clear <project>";
     if (args.len < 2) return c.fail(how, .{});
     if (std.mem.eql(u8, args[0], "add")) {
         if (args.len < 3) return c.fail(how, .{});
@@ -1425,17 +1467,50 @@ fn keyword(c: *Ctx, args: []const [:0]const u8) !void {
         return;
     }
     if (std.mem.eql(u8, args[0], "remove")) {
+        var rest: std.ArrayList([]const u8) = .empty;
+        var from: ?Uuid = null;
+        var i: usize = 1;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--from")) {
+                i += 1;
+                if (i == args.len) return c.fail(how, .{});
+                from = (try resolve(c, args[i])).project_id;
+            } else try rest.append(c.arena, args[i]);
+        }
         var skipped: usize = 0;
-        const words = try place.keywordList(c.arena, try std.mem.join(c.arena, " ", args[1..]), &skipped);
+        const words = try place.keywordList(c.arena, try std.mem.join(c.arena, " ", rest.items), &skipped);
         if (words.len == 0) return c.fail(how, .{});
+        var missing: std.ArrayList([]const u8) = .empty;
         for (words) |word| {
-            c.db.unlink(place.keyword_provider, place.keyword_kind, word, null, c.now.ts) catch |e| switch (e) {
-                error.NotFound => return c.fail("\"{s}\" isn't a keyword", .{word}),
+            c.db.unlink(place.keyword_provider, place.keyword_kind, word, from, c.now.ts) catch |e| switch (e) {
+                error.NotFound => {
+                    try missing.append(c.arena, try std.fmt.allocPrint(c.arena, "\"{s}\"", .{word}));
+                    continue;
+                },
                 else => return e,
             };
             try c.out.print("Removed \"{s}\".\n", .{word});
         }
+        if (missing.items.len == 0) return;
+        const which = if (from != null) " of that project" else "";
+        const names = try std.mem.join(c.arena, ", ", missing.items);
+        if (missing.items.len == words.len)
+            return c.fail("{s} {s} a keyword{s} (split several at commas)", .{ names, if (missing.items.len == 1) "isn't" else "aren't", which });
+        try c.out.print("{s} {s} a keyword{s}.\n", .{ names, if (missing.items.len == 1) "isn't" else "aren't", which });
         return;
+    }
+    if (std.mem.eql(u8, args[0], "clear")) {
+        if (args.len != 2) return c.fail(how, .{});
+        const target = try resolve(c, args[1]);
+        var n: usize = 0;
+        for (try c.db.links(c.arena)) |l| {
+            if (!std.mem.eql(u8, l.provider, place.keyword_provider) or !l.target.project_id.eql(target.project_id)) continue;
+            try c.db.unlink(place.keyword_provider, place.keyword_kind, l.external_id, target.project_id, c.now.ts);
+            n += 1;
+        }
+        const name = try label(c, target.project_id, null);
+        if (n == 0) return c.out.print("{s} has no keywords.\n", .{name});
+        return c.out.print("Removed {d} keyword{s} from {s}.\n", .{ n, if (n == 1) "" else "s", name });
     }
     return c.fail(how, .{});
 }
@@ -1452,8 +1527,39 @@ fn listKeywords(c: *Ctx, args: []const [:0]const u8) !void {
 }
 
 fn ticket(c: *Ctx, args: []const [:0]const u8) !void {
-    const how = "usage: shifty ticket add <project>[/<workspace>] <prefix>, or ticket remove <prefix> [<project>]";
+    const how = "usage: shifty ticket start <ticket> [<project>], ticket done [<ticket>], ticket reopen <ticket>, ticket add <project>[/<workspace>] <prefix>, or ticket remove <prefix> [<project>]";
+    if (args.len >= 1 and std.mem.eql(u8, args[0], "done")) return ticketDone(c, args[1..]);
     if (args.len < 2) return c.fail(how, .{});
+    if (std.mem.eql(u8, args[0], "start")) {
+        if (args.len > 3) return c.fail(how, .{});
+        var buf: [Store.max_ticket]u8 = undefined;
+        const number = Store.ticketNumber(&buf, args[1]) orelse
+            return c.fail("a ticket is 1 to {d} characters with no spaces, like ABC-123", .{Store.max_ticket});
+        // The project you name, else the one its prefix is linked to.
+        var target: ?store.Target = if (args.len == 3) try resolve(c, args[2]) else (try place.resolve(&c.db, c.io, c.arena, null, null, number, true)).target;
+        const prev = try c.db.runningEntry(c.arena);
+        // Nothing running: the project linked to here, as `start` does.
+        if (target == null and prev == null) if (try cwd(c)) |d| {
+            target = (try place.resolve(&c.db, c.io, c.arena, d, null, null, false)).target;
+        };
+        const entry = c.db.setTicket(number, target, .cli, c.now, c.now.ts) catch |e| switch (e) {
+            error.Conflict => return c.fail("you're in a meeting; tickets label work, so start one after it", .{}),
+            else => return e,
+        };
+        const now_on = (try c.db.entryById(c.arena, entry)).?;
+        const name = try label(c, now_on.project_id, now_on.workspace_id);
+        if (prev == null) return c.out.print("Started {s} on {s}.\n", .{ number, name });
+        return c.out.print("{s} labels {s} from now.\n", .{ number, name });
+    }
+    if (std.mem.eql(u8, args[0], "reopen")) {
+        if (args.len != 2) return c.fail(how, .{});
+        c.db.reopenTicket(args[1], c.now.ts) catch |e| switch (e) {
+            error.NotFound => return c.fail("{s} isn't a ticket you've had", .{args[1]}),
+            else => return e,
+        };
+        var buf: [Store.max_ticket]u8 = undefined;
+        return c.out.print("Reopened {s}.\n", .{Store.ticketNumber(&buf, args[1]) orelse args[1]});
+    }
     if (std.mem.eql(u8, args[0], "add")) {
         if (args.len != 3) return c.fail(how, .{});
         const target = try resolve(c, args[1]);
@@ -1474,8 +1580,32 @@ fn ticket(c: *Ctx, args: []const [:0]const u8) !void {
     return c.fail(how, .{});
 }
 
+fn ticketDone(c: *Ctx, args: []const [:0]const u8) !void {
+    if (args.len > 1) return c.fail("usage: shifty ticket done [<ticket>]", .{});
+    const number: []const u8 = if (args.len == 1) args[0] else running: {
+        const r = try c.db.runningEntry(c.arena) orelse return c.fail("nothing's running; say which ticket: shifty ticket done <ticket>", .{});
+        const t = r.ticket orelse return c.fail("the running work has no ticket; say which: shifty ticket done <ticket>", .{});
+        if (r.note == null or !std.mem.eql(u8, r.note.?, t)) return c.fail("the running work has no ticket; say which: shifty ticket done <ticket>", .{});
+        break :running t;
+    };
+    c.db.completeTicket(number, c.now.ts, c.now.ts) catch |e| switch (e) {
+        error.NotFound => return c.fail("{s} isn't a ticket you've had", .{number}),
+        else => return e,
+    };
+    var buf: [Store.max_ticket]u8 = undefined;
+    try c.out.print("Completed {s}.\n", .{Store.ticketNumber(&buf, number) orelse number});
+}
+
 fn listTickets(c: *Ctx, args: []const [:0]const u8) !void {
-    try noArgs(c, "tickets", args);
+    const all = args.len == 1 and std.mem.eql(u8, args[0], "--all");
+    if (!all) try noArgs(c, "tickets", args);
+    const list = try c.db.tickets(c.arena, c.now.ts, if (all) std.math.maxInt(u32) else 0);
+    if (list.len == 0) {
+        try c.out.writeAll("No open tickets; `shifty ticket start <ticket>`.\n");
+    } else for (list) |t| {
+        try c.out.print("{s}\t{f}{s}\n", .{ t.number, dur(t.seconds), if (t.done_ts != null) "\tdone" else "" });
+    }
+    try c.out.writeAll("\nPrefixes:\n");
     var any = false;
     for (try c.db.links(c.arena)) |l| {
         if (!std.mem.eql(u8, l.provider, place.ticket_provider)) continue;
