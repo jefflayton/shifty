@@ -97,9 +97,9 @@ For a break you didn't plan, click **Start Break** when you leave and **End Brea
 Until then, the menu bar icon turns into the break's icon (a cup, unless you pick another under
 *Other Breaks* on the Breaks page) and clock out moves later as the break goes on.
 
-The menu bar shows your clock-out time next to the icon. **Open Timesheet…**, then **Shifty →
-Settings…** (⌘,), opens the Settings window, with the timesheet and on its desktop; drag it to
-make it bigger. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
+The menu bar shows your clock-out time next to the icon. **Settings…** in the menu bar panel, or
+**Shifty → Settings…** (⌘,) while the timesheet is open, opens the Settings window, with the
+timesheet and on its desktop; drag it to make it bigger. **General**: the days you work, what the menu bar shows (clock-out time, time left, time
 until your next break, or just the icon), and whether Shifty opens at login. **Clock Links**: the
 links Clock In and Clock Out open. The lunch window, scheduled breaks, and break icons are on the
 [**Breaks** page](#timesheet-and-projects) of Shifty's window.
