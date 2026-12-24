@@ -19,7 +19,7 @@ jobs:
         steps:
             - uses: actions/checkout@v5
 
-            - uses: jdx/mise-action@v3
+            - uses: jdx/mise-action@v5.7.0
               with:
                   install_args: zig deno
 
@@ -34,17 +34,20 @@ jobs:
 
     # The app needs swiftc/AppKit: compile it and run its model tests.
     macos:
-        # macOS draws an app in the style of the SDK it was built against, so
-        # build with the latest Xcode/SDK (as on a dev Mac), not macos-15's
-        # Xcode 16. The deployment target (macOS 15) is set in build.zig.
-        runs-on: xcode-27
+        # CI only checks that the app builds and its tests pass, so it runs on
+        # the standard macos-26 image (Xcode 26), which kept getting runners
+        # while xcode-27 jobs sat unassigned. The shipped app is built by
+        # release.yml on xcode-27, since macOS draws an app in the style of
+        # the SDK it was built with.
+        # The deployment target (macOS 15) is set in build.zig.
+        runs-on: macos-26
         steps:
             - uses: actions/checkout@v5
 
             - name: Show SDK
               run: xcodebuild -version && xcrun --show-sdk-version
 
-            - uses: jdx/mise-action@v3
+            - uses: jdx/mise-action@v5.7.0
               with:
                   install_args: zig
 
@@ -63,7 +66,7 @@ jobs:
               with:
                   fetch-depth: 0
 
-            - uses: jdx/mise-action@v3
+            - uses: jdx/mise-action@v5.7.0
               with:
                   install_args: deno
 
