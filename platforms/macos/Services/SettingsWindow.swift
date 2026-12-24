@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 /// Settings, in a window of their own with toolbar tabs, like any Mac app's.
-/// Shifty → Settings… (⌘,) opens it with the timesheet; the popover's
-/// Settings… only without the store.
+/// Settings… in the menu bar panel and Shifty → Settings… (⌘,) open it,
+/// with the timesheet when there's a store.
 @MainActor
 final class SettingsWindow: NSObject, NSWindowDelegate {
   private let preferences: Preferences
