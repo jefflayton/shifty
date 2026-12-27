@@ -37,7 +37,7 @@ jobs:
             - name: Show SDK
               run: xcodebuild -version && xcrun --show-sdk-version
 
-            - uses: jdx/mise-action@v3
+            - uses: jdx/mise-action@v5.7.0
               with:
                   install_args: zig deno
 
