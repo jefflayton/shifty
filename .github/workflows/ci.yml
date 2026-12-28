@@ -35,12 +35,12 @@ jobs:
     # The app needs swiftc/AppKit: compile it and run its model tests.
     macos:
         # CI only checks that the app builds and its tests pass, so it runs on
-        # the standard macos-26 image (Xcode 26), which kept getting runners
-        # while xcode-27 jobs sat unassigned. The shipped app is built by
-        # release.yml on xcode-27, since macOS draws an app in the style of
-        # the SDK it was built with.
-        # The deployment target (macOS 15) is set in build.zig.
-        runs-on: macos-26
+        # GitHub's Intel macOS 26 image (Xcode 26), built for x86_64. Its
+        # Apple Silicon Macs (macos-26, xcode-27) have been too short to pick
+        # up jobs. The shipped app is built for Apple Silicon by release.yml
+        # on xcode-27, since macOS draws an app in the style of the SDK it was
+        # built with. The deployment target (macOS 15) is set in build.zig.
+        runs-on: macos-26-intel
         steps:
             - uses: actions/checkout@v5
 
@@ -52,10 +52,10 @@ jobs:
                   install_args: zig
 
             - name: Test app models
-              run: zig build test-macos
+              run: zig build test-macos -Dmacos-arch=x86_64
 
             - name: Build app
-              run: zig build macos
+              run: zig build macos -Dmacos-arch=x86_64
 
     draft-release:
         if: github.event_name == 'push'
