@@ -298,6 +298,9 @@ fn buildMacOS(
         .root_module = mod,
     };
     const zig_obj = b.addObject(obj_options);
+    // swiftc does the final link, and on x86_64 Zig code calls compiler_rt
+    // helpers (e.g. __zig_probe_stack) that only Zig's own linker adds.
+    if (arch == .x86_64) zig_obj.bundle_compiler_rt = true;
 
     const menubar_obj_path = b.path(".zig-cache/menubar.o");
     const swift_obj = b.addSystemCommand(&.{
@@ -416,6 +419,7 @@ fn buildMacOS(
     ffi_mod.addImport("store", deps.store);
     ffi_mod.addImport("integrations", deps.integrations);
     const ffi_obj = b.addObject(.{ .name = "shifty-ffi", .root_module = ffi_mod });
+    if (arch == .x86_64) ffi_obj.bundle_compiler_rt = true;
     const swift_tests = b.addSystemCommand(&.{
         "swiftc",
         "-target",
