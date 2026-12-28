@@ -199,9 +199,24 @@ fn buildMacOS(
 ) *Build.Step {
     const macos_step = b.step("macos", "Build the macOS app");
 
+    // Apple Silicon is what ships. CI can pass -Dmacos-arch=x86_64 to build
+    // and test on GitHub's Intel Macs when its Apple Silicon ones are short.
+    const arch = b.option(
+        enum { aarch64, x86_64 },
+        "macos-arch",
+        "CPU the macOS app and its tests are built for (default aarch64)",
+    ) orelse .aarch64;
+    const swift_triple = switch (arch) {
+        .aarch64 => "arm64-apple-macos15.0",
+        .x86_64 => "x86_64-apple-macos15.0",
+    };
+
     const target = b.resolveTargetQuery(.{
         .os_tag = .macos,
-        .cpu_arch = .aarch64,
+        .cpu_arch = switch (arch) {
+            .aarch64 => .aarch64,
+            .x86_64 => .x86_64,
+        },
         .os_version_min = .{ .semver = .{ .major = 15, .minor = 0, .patch = 0 } },
     });
 
@@ -283,12 +298,15 @@ fn buildMacOS(
         .root_module = mod,
     };
     const zig_obj = b.addObject(obj_options);
+    // swiftc does the final link, and on x86_64 Zig code calls compiler_rt
+    // helpers (e.g. __zig_probe_stack) that only Zig's own linker adds.
+    if (arch == .x86_64) zig_obj.bundle_compiler_rt = true;
 
     const menubar_obj_path = b.path(".zig-cache/menubar.o");
     const swift_obj = b.addSystemCommand(&.{
         "swiftc",
         "-target",
-        "arm64-apple-macos15.0",
+        swift_triple,
         "-Xlinker",
         "-rpath",
         "-Xlinker",
@@ -325,7 +343,7 @@ fn buildMacOS(
     const link = b.addSystemCommand(&.{
         "swiftc",
         "-target",
-        "arm64-apple-macos15.0",
+        swift_triple,
         "-Xlinker",
         "-rpath",
         "-Xlinker",
@@ -375,6 +393,10 @@ fn buildMacOS(
     });
     codesign_cli.addArg(bundle_path ++ "/Helpers/shifty");
     codesign_cli.step.dependOn(&inst_cli.step);
+    // codesign checks the helper when it signs the app binary, so sign the
+    // helper first. On Apple Silicon the linker already signs it ad hoc;
+    // on Intel it comes out unsigned and the app binary's codesign fails.
+    codesign_bin.step.dependOn(&codesign_cli.step);
 
     const codesign = b.addSystemCommand(&.{
         "codesign", "--force", "--options=runtime",
@@ -401,10 +423,11 @@ fn buildMacOS(
     ffi_mod.addImport("store", deps.store);
     ffi_mod.addImport("integrations", deps.integrations);
     const ffi_obj = b.addObject(.{ .name = "shifty-ffi", .root_module = ffi_mod });
+    if (arch == .x86_64) ffi_obj.bundle_compiler_rt = true;
     const swift_tests = b.addSystemCommand(&.{
         "swiftc",
         "-target",
-        "arm64-apple-macos15.0",
+        swift_triple,
         "-import-objc-header",
     });
     swift_tests.addFileArg(b.path("src/core/shifty.h"));
