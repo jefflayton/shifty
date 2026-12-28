@@ -393,6 +393,10 @@ fn buildMacOS(
     });
     codesign_cli.addArg(bundle_path ++ "/Helpers/shifty");
     codesign_cli.step.dependOn(&inst_cli.step);
+    // codesign checks the helper when it signs the app binary, so sign the
+    // helper first. On Apple Silicon the linker already signs it ad hoc;
+    // on Intel it comes out unsigned and the app binary's codesign fails.
+    codesign_bin.step.dependOn(&codesign_cli.step);
 
     const codesign = b.addSystemCommand(&.{
         "codesign", "--force", "--options=runtime",
