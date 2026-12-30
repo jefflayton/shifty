@@ -34,6 +34,9 @@ import Observation
   var editRequest: Item?
   /// The organization whose time the timesheet shows; nil for all.
   var organizationFilter: UUID?
+  /// The week's focus: each day's figures and its tickets, for the
+  /// organization shown.
+  private(set) var focus = ShiftStore.WeekFocus()
 
   /// An entry's, shift's, or break's start and end as typed. Kept out of
   /// the store until the end comes after the start.
@@ -123,6 +126,48 @@ import Observation
     } catch {
       self.error = "Couldn't read the timesheet (\(error))."
     }
+    refreshFocus()
+  }
+
+  /// Works out the week's focus again: after a change, or as running work
+  /// adds to today's.
+  func refreshFocus(now: Date = Date()) {
+    guard let fresh = try? store.weekFocus(from: weekStart, organization: organizationFilter, now: now)
+    else { return }
+    if fresh != focus { focus = fresh }
+  }
+
+  /// `day`'s focus figures, if it's in the week.
+  func focus(on day: Date) -> ShiftStore.FocusDay? {
+    guard let i = days.firstIndex(where: { calendar.isDate($0, inSameDayAs: day) }),
+      i < focus.days.count
+    else { return nil }
+    return focus.days[i]
+  }
+
+  /// The week's focus figures added up, the longest stretch the longest
+  /// of any day.
+  var weekFocusTotals: ShiftStore.FocusDay {
+    var total = ShiftStore.FocusDay()
+    for d in focus.days {
+      total.workSecs += d.workSecs
+      total.ticketSecs += d.ticketSecs
+      total.switches += d.switches
+      total.detours += d.detours
+      total.meetings += d.meetings
+      if d.longestSecs > total.longestSecs {
+        total.longestSecs = d.longestSecs
+        total.longestTicket = d.longestTicket
+        total.longestProjectId = d.longestProjectId
+      }
+    }
+    total.tickets = focus.tickets.filter { $0.weekSecs > 0 }.count
+    return total
+  }
+
+  /// Open tickets to label an entry with: the week's, then any other open.
+  var openTickets: [String] {
+    focus.tickets.filter { !$0.isDone }.map(\.number)
   }
 
   // MARK: Rows and selection
@@ -1025,6 +1070,81 @@ extension TimesheetModel {
   /// Marks a meeting, the whole call, as needing your attention, so work
   /// elsewhere doesn't layer over it, or not. Later meetings with its
   /// title take it on.
+  // MARK: Tickets
+
+  /// The ticket labeling `entry`, if one is: its label still reads as it.
+  static func ticket(of entry: ShiftStore.Entry) -> String? {
+    guard !entry.isMeeting, let t = entry.ticket, entry.note == t else { return nil }
+    return t
+  }
+
+  /// Labels `entry` with ticket `raw`, or with nil takes its ticket off.
+  /// False, with `error` set, for a ticket that can't be one.
+  @discardableResult
+  func setTicket(_ entry: ShiftStore.Entry, _ raw: String?) -> Bool {
+    let entry = latest(entry)
+    let number = raw.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
+    if let number, number.isEmpty || number.count > 32 || number.contains(where: \.isWhitespace) {
+      error = "A ticket is one word, like ABC-123."
+      return false
+    }
+    guard Self.ticket(of: entry) != number else { return true }
+    let (note, ticket) = (entry.note, entry.ticket)
+    guard write({ try store.setEntryTicket(entry.id, number) }) != nil else { return false }
+    registerUndo(number == nil ? "Remove Ticket" : "Set Ticket") {
+      $0.restoreLabel(entry, note: note, ticket: ticket)
+    }
+    return true
+  }
+
+  /// Puts an entry's label back as it was before a ticket change.
+  private func restoreLabel(_ entry: ShiftStore.Entry, note: String?, ticket: String?) {
+    let cur = latest(entry)
+    let current = (cur.note, cur.ticket)
+    let restored: Void? = write {
+      if let ticket, note == ticket {
+        try store.setEntryTicket(entry.id, ticket)
+      } else {
+        try store.setEntryTicket(entry.id, nil)
+        if note != nil {
+          try store.editEntry(
+            entry.id, project: cur.projectId, workspace: cur.workspaceId, start: cur.start,
+            end: cur.end, note: note)
+        }
+      }
+    }
+    guard restored != nil else { return }
+    registerUndo("Change Ticket") { $0.restoreLabel(entry, note: current.0, ticket: current.1) }
+  }
+
+  func completeTicket(_ number: String, now: Date = Date()) {
+    guard write({ try store.completeTicket(number, at: now, now: now) }) != nil else { return }
+    registerUndo("Complete Ticket") { $0.reopenTicket(number) }
+  }
+
+  func reopenTicket(_ number: String, now: Date = Date()) {
+    guard write({ try store.reopenTicket(number, now: now) }) != nil else { return }
+    registerUndo("Reopen Ticket") { $0.completeTicket(number) }
+  }
+
+  /// Renames a ticket, for a typo. False, with `error` set, if `new` can't
+  /// be a ticket.
+  @discardableResult
+  func renameTicket(_ number: String, to new: String) -> Bool {
+    let new = new.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    guard !new.isEmpty, new.count <= 32, !new.contains(where: \.isWhitespace) else {
+      error = "A ticket is one word, like ABC-123."
+      return false
+    }
+    guard new != number else { return true }
+    return write({ try store.renameTicket(number, to: new) }) != nil
+  }
+
+  /// Takes a ticket off the list; its time keeps the label as plain text.
+  func forgetTicket(_ number: String) {
+    _ = write { try store.forgetTicket(number) }
+  }
+
   func setMeetingFocus(_ entry: ShiftStore.Entry, _ focus: Bool) {
     let entry = latest(entry)
     guard entry.isMeeting, entry.isFocusMeeting != focus,
@@ -1104,5 +1224,45 @@ enum TimesheetFormat {
     case (_, 0): return "\(h)h"
     default: return "\(h)h \(m)m"
     }
+  }
+}
+
+/// A day's focus in a line: time on tickets, then how it broke up.
+enum FocusFormat {
+  /// "2h 10m on 3 tickets · 6 switches · 2 detours · 1 meeting · longest
+  /// 1h 20m on ABC-123". `short` keeps time on tickets, switches, and the
+  /// longest stretch, for the menu bar. nil with no work.
+  static func line(
+    _ day: ShiftStore.FocusDay, short: Bool = false, projectName: (UUID) -> String? = { _ in nil }
+  ) -> String? {
+    guard day.workSecs >= 60 else { return nil }
+    var parts: [String] = []
+    let onTickets = TimesheetFormat.duration(TimeInterval(day.ticketSecs))
+    if day.tickets == 0 {
+      parts.append("No tickets")
+    } else if short {
+      parts.append("\(onTickets) on tickets")
+    } else {
+      parts.append("\(onTickets) on \(count(day.tickets, "ticket"))")
+    }
+    parts.append(count(day.switches, "switch", "switches"))
+    if !short {
+      if day.detours > 0 { parts.append(count(day.detours, "detour")) }
+      if day.meetings > 0 { parts.append(count(day.meetings, "meeting")) }
+    }
+    var longest = "longest \(TimesheetFormat.duration(TimeInterval(day.longestSecs)))"
+    if !short {
+      if let ticket = day.longestTicket {
+        longest += " on \(ticket)"
+      } else if let project = day.longestProjectId, let name = projectName(project) {
+        longest += " on \(name)"
+      }
+    }
+    parts.append(longest)
+    return parts.joined(separator: " · ")
+  }
+
+  static func count(_ n: Int, _ one: String, _ many: String? = nil) -> String {
+    "\(n) \(n == 1 ? one : many ?? one + "s")"
   }
 }

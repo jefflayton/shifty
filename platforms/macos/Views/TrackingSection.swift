@@ -138,6 +138,25 @@ struct TicketLine: View {
           .font(.caption)
           .foregroundStyle(.red)
       }
+      TimelineView(.periodic(from: .now, by: 60)) { context in
+        Group {
+          if let line = FocusFormat.line(tracking.today, short: true) {
+            Text("Today: \(line)")
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .lineLimit(1)
+              .truncationMode(.tail)
+              .padding(.leading, 20)
+              .help(
+                "Switches are moves between tickets or projects. The longest stretch is work on one thing with no switch, meeting, or gap over 5 minutes. The timesheet has more."
+              )
+          }
+        }
+        // Running work adds to today's focus as the minutes go by.
+        .task(id: Int(context.date.timeIntervalSince1970) / 60) {
+          tracking.refreshToday(now: context.date)
+        }
+      }
     }
   }
 
