@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Observation
+import Security
 import Sparkle
 import SwiftUI
 import UserNotifications
@@ -40,8 +41,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
     return tracking
   }
-  /// Sets your Teams status during breaks, if you turn it on.
-  lazy var teamsStatus = TeamsStatusController(preferences: preferences)
   /// Moves the timer to the project linked to where you work.
   lazy var autoSwitch = tracking.map { AutoSwitchModel(tracking: $0, preferences: preferences) }
   /// Tracks your own projects off the clock, by themselves.
@@ -68,6 +67,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     )
 
     NSApp.setActivationPolicy(.accessory)
+    forgetMicrosoft365SignIn()
 
     followLunch()
     alarmScheduler = AlarmScheduler(
@@ -186,8 +186,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
       // Off the clock, a new day starts without yesterday's breaks.
       model.rollOverIfStale()
     }
-    // Your Teams status follows the break, if you asked it to.
-    teamsStatus.update(onBreak: model.isTakingBreak())
     guard let store, let version = try? store.dataVersion(), version != storeVersion else {
       return
     }
@@ -510,4 +508,14 @@ public func swiftuiRun() {
     app.delegate = delegate
     app.run()
   }
+}
+
+/// Deletes the Microsoft 365 sign-in that setting your Teams status during
+/// breaks kept in the login keychain. Shifty no longer sets it.
+private func forgetMicrosoft365SignIn() {
+  let query: [String: Any] = [
+    kSecClass as String: kSecClassGenericPassword,
+    kSecAttrService as String: "com.jeffreylayton.shifty.microsoft365",
+  ]
+  SecItemDelete(query as CFDictionary)
 }
