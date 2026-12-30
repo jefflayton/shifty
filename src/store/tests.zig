@@ -1663,6 +1663,97 @@ test "tickets - set from the menu bar, completed, and listed" {
     try testing.expectError(error.Conflict, s.setTicket("A B", null, .menubar, at(71 * m), 71 * m));
 }
 
+test "tickets - renamed, forgotten, and set on past work" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+
+    _ = try s.setTicket("ABC-1", .{ .project_id = billing }, .menubar, at(0), 0);
+    _ = try s.setTicket("ABV-2", null, .menubar, at(10 * m), 10 * m);
+    // A label typed over the ticket.
+    _ = try s.setTicket("ABC-3", null, .menubar, at(20 * m), 20 * m);
+    try s.setEntryNote((try s.runningEntry(a)).?.id, "by hand", 21 * m);
+    _ = try s.stopEntry(30 * m);
+
+    // A typo renamed: its work reads as the new number.
+    try s.renameTicket("abv-2", "abc-2", 31 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2", "by hand" }, try labels(&s, a, 0, 100 * m));
+    var list = try s.tickets(a, 31 * m, 10);
+    try testing.expectEqual(3, list.len);
+    for (list) |t| try testing.expect(!std.mem.eql(u8, t.number, "ABV-2"));
+
+    // Into a ticket you have: one ticket, open since one was. A typed
+    // label keeps its words.
+    try s.completeTicket("ABC-1", 32 * m, 32 * m);
+    try s.renameTicket("ABC-3", "ABC-1", 33 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2", "by hand" }, try labels(&s, a, 0, 100 * m));
+    list = try s.tickets(a, 33 * m, 0);
+    try testing.expectEqual(2, list.len);
+    try testing.expectError(error.NotFound, s.renameTicket("NOPE-1", "X-1", 34 * m));
+    try testing.expectError(error.Conflict, s.renameTicket("ABC-2", "A B", 34 * m));
+
+    // Past work given a ticket, then another, then none.
+    const day = try s.entriesBetween(a, 0, 100 * m);
+    try s.setEntryTicket(day[2].id, "abc-9", 35 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2", "ABC-9" }, try labels(&s, a, 0, 100 * m));
+    try testing.expectEqual(3, (try s.tickets(a, 35 * m, 0)).len);
+    try s.setEntryTicket(day[2].id, null, 36 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2", "-" }, try labels(&s, a, 0, 100 * m));
+
+    // Forgotten: off the list, its work keeps the words as a typed label.
+    try s.forgetTicket("ABC-2", 37 * m);
+    try expectLabels(&.{ "ABC-1", "ABC-2", "-" }, try labels(&s, a, 0, 100 * m));
+    try testing.expectEqual(null, (try s.entriesBetween(a, 0, 100 * m))[1].ticket);
+    try testing.expectError(error.NotFound, s.forgetTicket("ABC-2", 38 * m));
+
+    // A meeting never takes a ticket.
+    const call = try s.addEntry(.{ .project_id = billing, .source = .manual, .note = "Standup", .kind = .meeting }, at(40 * m), 50 * m);
+    try testing.expectError(error.Conflict, s.setEntryTicket(call, "ABC-1", 51 * m));
+}
+
+test "focus - a week's tickets and days from the store" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var s: Store = try .open(io, ":memory:");
+    defer s.deinit();
+    const m = 60;
+    const billing = try s.createProject(.{ .name = "Billing" }, 0);
+
+    const day0: i64 = 1_800_000_000;
+    _ = try s.setTicket("ABC-1", .{ .project_id = billing }, .menubar, at(day0), day0);
+    _ = try s.setTicket("ABC-2", null, .menubar, at(day0 + 60 * m), day0 + 60 * m);
+    _ = try s.setTicket("ABC-1", null, .menubar, at(day0 + 70 * m), day0 + 70 * m);
+    _ = try s.stopEntry(day0 + 100 * m);
+    _ = try s.setTicket("OLD-1", null, .menubar, at(day0 + 10 * 24 * 60 * m), day0 + 10 * 24 * 60 * m);
+    _ = try s.stopEntry(day0 + 10 * 24 * 60 * m + 5 * m);
+    try s.completeTicket("OLD-1", day0 + 10 * 24 * 60 * m + 6 * m, day0 + 10 * 24 * 60 * m + 6 * m);
+
+    var days: [8]i64 = undefined;
+    for (&days, 0..) |*d, i| d.* = day0 - 3600 + @as(i64, @intCast(i)) * 24 * 3600;
+    const now = day0 + 200 * m;
+    const week = try sheet.Week.load(&s, a, days);
+    const all = try s.tickets(a, now, std.math.maxInt(u32));
+    const tickets = try store.focus.weekTickets(a, week, all, now);
+    // OLD-1 is completed with no time this week: left out.
+    try testing.expectEqual(2, tickets.len);
+    try testing.expectEqualStrings("ABC-1", tickets[0].number);
+    try testing.expectEqual(90 * m, tickets[0].week_secs);
+    try testing.expectEqual(90 * m, tickets[0].days[0]);
+    try testing.expectEqual(10 * m, tickets[1].week_secs);
+
+    const figures = try store.focus.weekDays(a, week, now);
+    try testing.expectEqual(2, figures[0].switches);
+    try testing.expectEqual(1, figures[0].detours);
+    try testing.expectEqual(2, figures[0].tickets);
+    try testing.expectEqual(60 * m, figures[0].longest_secs);
+    try testing.expectEqual(0, figures[1].switches);
+}
+
 test "open - focus labels stay as they read once focus is gone" {
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();

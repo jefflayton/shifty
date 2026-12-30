@@ -130,6 +130,12 @@ pub const usage =
     \\                             work's): its label ends now, and Rex
     \\                             won't bring it back
     \\  ticket reopen <ticket>     Open a completed ticket again
+    \\  ticket rename <ticket> <new>
+    \\                             Fix a ticket's number; its work reads
+    \\                             as <new>. Into a ticket you have, the
+    \\                             two become one
+    \\  ticket forget <ticket>     Take it off the list; its work keeps
+    \\                             the label as plain text
     \\  ticket add <project>[/<workspace>] <prefix>
     \\                             A Rex tab or session with a ticket
     \\                             like ABC-123 is <project>'s, for
@@ -139,6 +145,13 @@ pub const usage =
     \\                             Stop matching <prefix>
     \\  tickets [--all]            Open tickets (--all: completed too),
     \\                             then ticket prefixes and their projects
+    \\  focus [<day>] [--last] [--org <name>]
+    \\                             The week's focus: each day's time on
+    \\                             tickets, switches between tickets or
+    \\                             projects, detours (away under 15m and
+    \\                             back), meetings that cut in, and the
+    \\                             longest stretch; then the week's
+    \\                             tickets
     \\  hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
     \\                             bar which folder your terminal is in
     \\  hook rex                   Print a Lua script for `rex do` that
@@ -152,7 +165,7 @@ pub const usage =
     \\
 ;
 
-const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, ticket, tickets, hook, here, rex };
+const Command = enum { tui, status, in, out, @"break", breaks, sheet, goal, add, start, stop, meetings, log, orgs, org, projects, project, workspace, clients, client, link, unlink, keyword, keywords, ticket, tickets, focus, hook, here, rex };
 
 pub fn isCommand(arg: []const u8) bool {
     return std.meta.stringToEnum(Command, arg) != null;
@@ -246,6 +259,7 @@ pub fn run(init: std.process.Init, out: *Io.Writer, err: *Io.Writer, args: []con
         .keywords => try listKeywords(&c, rest),
         .ticket => try ticket(&c, rest),
         .tickets => try listTickets(&c, rest),
+        .focus => try focusWeek(&c, rest),
         .hook, .here, .rex, .tui => unreachable,
     }
 }
@@ -1527,7 +1541,7 @@ fn listKeywords(c: *Ctx, args: []const [:0]const u8) !void {
 }
 
 fn ticket(c: *Ctx, args: []const [:0]const u8) !void {
-    const how = "usage: shifty ticket start <ticket> [<project>], ticket done [<ticket>], ticket reopen <ticket>, ticket add <project>[/<workspace>] <prefix>, or ticket remove <prefix> [<project>]";
+    const how = "usage: shifty ticket start <ticket> [<project>], ticket done [<ticket>], ticket reopen <ticket>, ticket rename <ticket> <new>, ticket forget <ticket>, ticket add <project>[/<workspace>] <prefix>, or ticket remove <prefix> [<project>]";
     if (args.len >= 1 and std.mem.eql(u8, args[0], "done")) return ticketDone(c, args[1..]);
     if (args.len < 2) return c.fail(how, .{});
     if (std.mem.eql(u8, args[0], "start")) {
@@ -1559,6 +1573,26 @@ fn ticket(c: *Ctx, args: []const [:0]const u8) !void {
         };
         var buf: [Store.max_ticket]u8 = undefined;
         return c.out.print("Reopened {s}.\n", .{Store.ticketNumber(&buf, args[1]) orelse args[1]});
+    }
+    if (std.mem.eql(u8, args[0], "rename")) {
+        if (args.len != 3) return c.fail(how, .{});
+        c.db.renameTicket(args[1], args[2], c.now.ts) catch |e| switch (e) {
+            error.NotFound => return c.fail("{s} isn't a ticket you've had", .{args[1]}),
+            error.Conflict => return c.fail("a ticket is 1 to {d} characters with no spaces, like ABC-123", .{Store.max_ticket}),
+            else => return e,
+        };
+        var old_buf: [Store.max_ticket]u8 = undefined;
+        var new_buf: [Store.max_ticket]u8 = undefined;
+        return c.out.print("Renamed {s} to {s}.\n", .{ Store.ticketNumber(&old_buf, args[1]).?, Store.ticketNumber(&new_buf, args[2]).? });
+    }
+    if (std.mem.eql(u8, args[0], "forget")) {
+        if (args.len != 2) return c.fail(how, .{});
+        c.db.forgetTicket(args[1], c.now.ts) catch |e| switch (e) {
+            error.NotFound => return c.fail("{s} isn't a ticket you've had", .{args[1]}),
+            else => return e,
+        };
+        var buf: [Store.max_ticket]u8 = undefined;
+        return c.out.print("Took {s} off the list; its time keeps the label.\n", .{Store.ticketNumber(&buf, args[1]).?});
     }
     if (std.mem.eql(u8, args[0], "add")) {
         if (args.len != 3) return c.fail(how, .{});
@@ -1613,6 +1647,78 @@ fn listTickets(c: *Ctx, args: []const [:0]const u8) !void {
         try c.out.print("{s}\t{s}\n", .{ l.external_id, try label(c, l.target.project_id, l.target.workspace_id) });
     }
     if (!any) try c.out.writeAll("No ticket prefixes yet; `shifty ticket add <project> <prefix>`.\n");
+}
+
+fn focusWeek(c: *Ctx, args: []const [:0]const u8) !void {
+    var day: ?i64 = null;
+    var last = false;
+    var org: ?store.Organization = null;
+    var it: Args = .{ .c = c, .cmd = "focus", .list = args };
+    while (it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--last")) {
+            last = true;
+        } else if (std.mem.eql(u8, arg, "--org")) {
+            org = try namedOrganization(c, try c.db.organizations(c.arena), try it.value(arg));
+        } else if (day == null and arg[0] != '-') {
+            day = try parseDay(c, arg);
+        } else return it.unexpected(arg);
+    }
+    var ref = (day orelse fmt.dayStart(c.now.ts, c.now.utc_offset_secs)) + std.time.s_per_day / 2;
+    if (last) ref -= 7 * std.time.s_per_day;
+    const a = c.arena;
+    const first = sheet.weekStart(ref, local.utcOffset(ref), try sheet.weekStartDay(&c.db, a));
+    const w: sheet.Week = try .loadFor(&c.db, a, sheet.weekDays(first, local.utcOffset), if (org) |o| o.id else null);
+    const now = c.now.ts;
+    const this_week = now >= w.days[0] and now < w.days[7];
+    const days = try store.focus.weekDays(a, w, now);
+
+    try c.out.print("Focus, week of {f}", .{fmt.date(w.days[0], local.utcOffset(w.days[0]))});
+    if (org) |o| try c.out.print(", {s}", .{o.name});
+    try c.out.writeAll("\n");
+    var any = false;
+    for (days, 0..) |d, i| {
+        if (d.work_secs == 0) continue;
+        any = true;
+        const is_today = this_week and w.dayOf(now) == i;
+        try c.out.print("\n{f}{s}\n  {s}\n", .{
+            fmt.date(w.days[i], local.utcOffset(w.days[i])), if (is_today) "  today" else "",
+            try focusLine(c, d),
+        });
+    }
+    if (!any) try c.out.writeAll("\nNo work tracked this week.\n");
+
+    const tickets = try store.focus.weekTickets(a, w, try c.db.tickets(a, now, std.math.maxInt(u32)), now);
+    if (tickets.len == 0) return;
+    try c.out.writeAll("\nTickets\n");
+    for (tickets) |t| {
+        try c.out.print("  {s: >7}  {s}{s}\n", .{ try padDur(c, t.week_secs), t.number, if (t.done_ts != null) "  done" else "" });
+    }
+}
+
+/// "3h 10m on 2 tickets of 5h 00m · 6 switches · 2 detours · 1 meeting ·
+/// longest 1h 20m on ABC-123".
+fn focusLine(c: *Ctx, d: store.focus.Day) ![]const u8 {
+    const a = c.arena;
+    var line: std.ArrayList(u8) = .empty;
+    if (d.tickets > 0) {
+        try line.print(a, "{f} on {d} ticket{s} of {f}", .{ dur(d.ticket_secs), d.tickets, plural(d.tickets), dur(d.work_secs) });
+    } else {
+        try line.print(a, "{f} worked, no tickets", .{dur(d.work_secs)});
+    }
+    try line.print(a, " · {d} switch{s}", .{ d.switches, if (d.switches == 1) "" else "es" });
+    if (d.detours > 0) try line.print(a, " · {d} detour{s}", .{ d.detours, plural(d.detours) });
+    if (d.meetings > 0) try line.print(a, " · {d} meeting{s}", .{ d.meetings, plural(d.meetings) });
+    try line.print(a, " · longest {f}", .{dur(d.longest_secs)});
+    if (d.longest_ticket) |t| {
+        try line.print(a, " on {s}", .{t});
+    } else if (d.longest_project_id) |p| {
+        try line.print(a, " on {s}", .{try label(c, p, null)});
+    }
+    return line.items;
+}
+
+fn plural(n: u32) []const u8 {
+    return if (n == 1) "" else "s";
 }
 
 fn cwd(c: *Ctx) !?[]const u8 {
@@ -1794,7 +1900,7 @@ test "isCommand" {
     try testing.expect(isCommand("goal"));
     try testing.expect(isCommand("meetings"));
     try testing.expect(isCommand("ticket"));
-    try testing.expect(!isCommand("focus"));
+    try testing.expect(isCommand("focus"));
     try testing.expect(!isCommand("-s"));
     try testing.expect(!isCommand("9am"));
 }

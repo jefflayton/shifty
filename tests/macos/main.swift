@@ -661,6 +661,67 @@ do {
   expectEqual(t.label(project: web, workspace: nil), "web")
 }
 
+// MARK: Ticket focus
+
+do {
+  let path = tempStorePath()
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let store = try! ShiftStore(path: path)
+  let cli = try! ShiftStore(path: path)
+  let t = TimesheetModel(store: store, calendar: cal, now: at(12))
+  let web = try! store.createProject(name: "web")
+  let first = try! cli.addEntry(project: web, workspace: nil, start: at(9), end: at(10))
+  let quick = try! cli.addEntry(project: web, workspace: nil, start: at(10), end: at(10, 5))
+  let back = try! cli.addEntry(project: web, workspace: nil, start: at(10, 5), end: at(11))
+  t.reload()
+  func entry(_ id: UUID) -> ShiftStore.Entry { t.sheet.entries.first { $0.id == id }! }
+
+  // Tickets set on past time from the timesheet.
+  check(t.setTicket(entry(first), "abc-1"), "set")
+  check(t.setTicket(entry(quick), "ABC-2"), "set")
+  check(t.setTicket(entry(back), "ABC-1"), "set")
+  check(!t.setTicket(entry(back), "A B"), "not one word")
+  expectEqual(TimesheetModel.ticket(of: entry(first)), "ABC-1")
+  expectEqual(entry(first).note, "ABC-1", "the ticket labels it")
+
+  // The day's focus: a quick hop to ABC-2 and back is a detour.
+  t.refreshFocus(now: at(12))
+  let day = t.focus(on: at(0))!
+  expectEqual(day.ticketSecs, 2 * 3600)
+  expectEqual(day.tickets, 2)
+  expectEqual(day.switches, 2)
+  expectEqual(day.detours, 1)
+  expectEqual(day.longestSecs, 3600)
+  expectEqual(day.longestTicket, "ABC-1")
+  expectEqual(
+    FocusFormat.line(day), "2h on 2 tickets · 2 switches · 1 detour · longest 1h on ABC-1")
+  expectEqual(FocusFormat.line(day, short: true), "2h on tickets · 2 switches · longest 1h")
+  expectEqual(FocusFormat.line(ShiftStore.FocusDay()), nil, "no work, no line")
+  expectEqual(t.focus.tickets.map(\.number), ["ABC-1", "ABC-2"], "most time first")
+  expectEqual(t.focus.tickets.first?.weekSecs, 115 * 60)
+  expectEqual(t.weekFocusTotals.switches, 2)
+
+  // Renamed, taken off an entry, completed, and taken off the list.
+  check(t.renameTicket("ABC-2", to: "abc-3"), "renamed")
+  expectEqual(entry(quick).note, "ABC-3")
+  check(t.setTicket(entry(quick), nil), "removed")
+  expectEqual(entry(quick).note, nil, "its label goes with it")
+  check(t.focus.tickets.contains { $0.number == "ABC-3" }, "still open, no time")
+  t.completeTicket("ABC-3")
+  check(!t.focus.tickets.contains { $0.number == "ABC-3" }, "completed with no time: gone")
+  t.forgetTicket("ABC-1")
+  check(t.focus.tickets.isEmpty, "off the list")
+  expectEqual(entry(first).note, "ABC-1", "the label stays as plain text")
+  expectEqual(TimesheetModel.ticket(of: entry(first)), nil)
+
+  // Today's line in the menu bar.
+  let tracking = TrackingModel(store: store)
+  _ = try! cli.setTicket("ABC-9", target: .init(project: web, workspace: nil), at: at(13))
+  tracking.reload(now: at(13, 30))
+  expectEqual(tracking.today.ticketSecs, 30 * 60)
+  expectEqual(tracking.today.tickets, 1)
+}
+
 // MARK: Lunch
 
 do {

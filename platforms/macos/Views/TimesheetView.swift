@@ -86,6 +86,11 @@ struct TimesheetView: View {
         WeekTotals(model: model, now: now)
           .inspectorColumnWidth(min: 220, ideal: 260, max: 360)
       }
+      // Running work adds to today's focus as the minutes go by, and the
+      // figures follow the organization shown.
+      .task(id: "\(Int(now.timeIntervalSince1970) / 60) \(model.organizationFilter?.uuidString ?? "all")") {
+        model.refreshFocus(now: now)
+      }
     }
   }
 
@@ -475,6 +480,20 @@ struct DaySection: View {
       }
       .help(empty ? "" : collapsed ? "Show this day (Option-click: every day)" : "Hide this day (Option-click: every day)")
 
+      if !empty, let figures = model.focus(on: day),
+        let line = FocusFormat.line(figures, projectName: { model.label(project: $0, workspace: nil) })
+      {
+        Label(line, systemImage: "scope")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .truncationMode(.tail)
+          .padding(.leading, 24)
+          .help(
+            "Switches: moves between tickets or projects. Detours: away under 15 minutes and back. Meetings: ones that began between work. Longest: work on one thing with no switch, meeting, or gap over 5 minutes."
+          )
+      }
+
       if !empty && !collapsed {
         GroupedRows(minRowHeight: 38, rowInset: 4) {
           if !shifts.isEmpty {
@@ -564,6 +583,9 @@ struct EntryRow: View {
   @State private var note = ""
   @State private var hovered = false
   @FocusState private var noteFocused: Bool
+  /// Typing a ticket that isn't on the list, from the right-click menu.
+  @State private var askingTicket = false
+  @State private var typedTicket = ""
 
   var body: some View {
     let times = model.times(of: entry)
@@ -662,9 +684,21 @@ struct EntryRow: View {
           "Focus Meeting",
           isOn: Binding(
             get: { entry.isFocusMeeting }, set: { model.setMeetingFocus(entry, $0) }))
+      } else {
+        EntryTicketMenu(model: model, entry: entry) { askingTicket = true }
       }
       Divider()
       Button("Delete", role: .destructive) { model.delete(entry) }
+    }
+    .alert("Ticket", isPresented: $askingTicket) {
+      TextField("ABC-123", text: $typedTicket)
+      Button("Set") {
+        _ = model.setTicket(entry, typedTicket)
+        typedTicket = ""
+      }
+      Button("Cancel", role: .cancel) { typedTicket = "" }
+    } message: {
+      Text("Label this time with a ticket.")
     }
     .onAppear { note = entry.note ?? "" }
     .onChange(of: entry.note) { _, new in
@@ -805,6 +839,29 @@ struct WeekTotals: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             ProjectTotals(model: model, rows: byProject, of: total)
+          }
+        }
+
+        if !model.focus.tickets.isEmpty {
+          TotalsList(title: "Tickets") {
+            TicketTotals(model: model)
+          }
+        }
+
+        let week = model.weekFocusTotals
+        if week.workSecs >= 60 {
+          TotalsList(title: "Focus") {
+            FigureRow(name: "On tickets", seconds: TimeInterval(week.ticketSecs))
+              .help("Work labeled with a ticket")
+            CountRow(name: "Switches", count: week.switches)
+              .help("Moves from one ticket or project to another")
+            CountRow(name: "Detours", count: week.detours)
+              .help("Away from a ticket or project under 15 minutes, then back")
+            CountRow(name: "Meetings between work", count: week.meetings)
+            FigureRow(name: "Longest stretch", seconds: TimeInterval(week.longestSecs))
+              .help(
+                "The longest time on one ticket or project, with no switch, meeting, or gap over 5 minutes"
+                  + (week.longestTicket.map { ": \($0)" } ?? ""))
           }
         }
 
@@ -1010,5 +1067,104 @@ enum NewProjectPrompt {
     alert.window.initialFirstResponder = field
     guard alert.runModal() == .alertFirstButtonReturn else { return nil }
     return create(field.stringValue)
+  }
+}
+
+/// An entry's ticket, from its right-click menu: one of the week's open
+/// tickets, a new one, or none.
+struct EntryTicketMenu: View {
+  let model: TimesheetModel
+  let entry: ShiftStore.Entry
+  /// Asks for a ticket that isn't on the list.
+  let typeOne: () -> Void
+
+  var body: some View {
+    let current = TimesheetModel.ticket(of: entry)
+    Menu("Ticket") {
+      ForEach(model.openTickets, id: \.self) { number in
+        Toggle(
+          number,
+          isOn: Binding(
+            get: { current == number }, set: { if $0 { _ = model.setTicket(entry, number) } }))
+      }
+      if !model.openTickets.isEmpty { Divider() }
+      Button("Other Ticket…", action: typeOne)
+      if current != nil {
+        Button("No Ticket") { _ = model.setTicket(entry, nil) }
+      }
+    }
+  }
+}
+
+/// The week's tickets with their time, each over a bar of its share.
+/// Right-click one to complete, reopen, rename, or take it off the list.
+struct TicketTotals: View {
+  let model: TimesheetModel
+
+  @State private var renaming: String?
+  @State private var newName = ""
+
+  var body: some View {
+    let tickets = model.focus.tickets
+    let total = TimeInterval(tickets.reduce(0) { $0 + $1.weekSecs })
+    VStack(alignment: .leading, spacing: 12) {
+      ForEach(tickets) { ticket in
+        TotalRow(
+          color: ticket.isDone ? .secondary : .accentColor, name: ticket.number,
+          secondary: ticket.isDone || ticket.weekSecs == 0, seconds: TimeInterval(ticket.weekSecs),
+          of: total
+        )
+        .help(helpText(for: ticket))
+        .contextMenu {
+          if ticket.isDone {
+            Button("Reopen") { model.reopenTicket(ticket.number) }
+          } else {
+            Button("Complete") { model.completeTicket(ticket.number) }
+          }
+          Button("Rename…") {
+            newName = ticket.number
+            renaming = ticket.number
+          }
+          Divider()
+          Button("Take Off the List") { model.forgetTicket(ticket.number) }
+        }
+      }
+    }
+    .alert(
+      "Rename \(renaming ?? "")",
+      isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    ) {
+      TextField("ABC-123", text: $newName)
+      Button("Rename") {
+        if let old = renaming { _ = model.renameTicket(old, to: newName) }
+        renaming = nil
+      }
+      Button("Cancel", role: .cancel) { renaming = nil }
+    } message: {
+      Text("Its time reads as the new number. Into a ticket you have, the two become one.")
+    }
+  }
+
+  private func helpText(for ticket: ShiftStore.WeekTicket) -> String {
+    let all = TimesheetFormat.duration(TimeInterval(ticket.totalSecs))
+    return ticket.isDone ? "Completed; \(all) in all" : "Open; \(all) in all"
+  }
+}
+
+/// A name and a count, plain.
+struct CountRow: View {
+  let name: String
+  let count: Int
+
+  var body: some View {
+    HStack(alignment: .firstTextBaseline) {
+      Text(name)
+      Spacer()
+      Text("\(count)")
+        .font(.system(.body, design: .rounded))
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+    .accessibilityElement(children: .combine)
   }
 }

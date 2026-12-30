@@ -774,6 +774,51 @@ export fn shifty_reopen_ticket(h: *Handle, ticket: [*:0]const u8, now: i64) Resu
     return .ok;
 }
 
+/// Renames a ticket, for a typo; into one you have, the two become one.
+/// `not_found` if `old` isn't a ticket you've had; `conflict` if `new`
+/// can't be one.
+export fn shifty_rename_ticket(h: *Handle, old: [*:0]const u8, new: [*:0]const u8, now: i64) Result {
+    h.store.renameTicket(std.mem.span(old), std.mem.span(new), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Takes a ticket off the list; its work keeps the label as plain text.
+export fn shifty_forget_ticket(h: *Handle, ticket: [*:0]const u8, now: i64) Result {
+    h.store.forgetTicket(std.mem.span(ticket), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// Labels an entry with `ticket`, or with null takes its ticket off.
+/// `conflict` for a meeting or a ticket that can't be one.
+export fn shifty_set_entry_ticket(h: *Handle, entry_id: Id, ticket: ?[*:0]const u8, now: i64) Result {
+    h.store.setEntryTicket(id(entry_id), optStr(ticket), now) catch |e| return result(e);
+    return .ok;
+}
+
+/// A week's focus, as `shifty_week_focus_json` writes it.
+const WeekFocus = struct {
+    days: [7]store.focus.Day,
+    tickets: []const store.focus.WeekTicket,
+};
+
+/// Writes focus for the week starting at local midnight `from`, for one
+/// organization (null: all), as UTF-8 JSON into a new buffer: each day's
+/// figures and the week's tickets (see `store.focus`). Release it with
+/// `shifty_free`.
+export fn shifty_week_focus_json(h: *Handle, from: i64, organization_id: ?*const Id, now: i64, out: *?[*]u8, len: *usize) Result {
+    out.* = null;
+    len.* = 0;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const week = store.sheet.Week.loadFor(&h.store, a, store.sheet.weekDays(from, local.utcOffset), optId(organization_id)) catch |e| return result(e);
+    const all = h.store.tickets(a, now, std.math.maxInt(u32)) catch |e| return result(e);
+    return writeJson(WeekFocus{
+        .days = store.focus.weekDays(a, week, now) catch return .no_memory,
+        .tickets = store.focus.weekTickets(a, week, all, now) catch return .no_memory,
+    }, out, len);
+}
+
 /// Writes the open tickets, last worked on first, then up to `done` of the
 /// completed ones, last completed first, as a UTF-8 JSON array of
 /// {"number","created_ts","done_ts","seconds","last_ts"} into a new buffer;

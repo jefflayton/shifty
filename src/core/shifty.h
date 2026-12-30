@@ -254,6 +254,29 @@ ShiftyResult shifty_reopen_ticket(ShiftyStore *store, const char *ticket, int64_
 // (null if none)}]. Release with shifty_free.
 ShiftyResult shifty_tickets_json(ShiftyStore *store, int64_t now, int32_t done, char **out,
                                  size_t *len);
+// Renames a ticket, for a typo: its work reads as `new_ticket`. Into a ticket
+// you have, the two become one, open if either was. SHIFTY_NOT_FOUND if `old`
+// isn't a ticket you've had; SHIFTY_CONFLICT if `new_ticket` can't be one.
+ShiftyResult shifty_rename_ticket(ShiftyStore *store, const char *old, const char *new_ticket,
+                                  int64_t now);
+// Takes a ticket off the list, open or completed; its work keeps the label as
+// plain text. SHIFTY_NOT_FOUND if it isn't a ticket you've had.
+ShiftyResult shifty_forget_ticket(ShiftyStore *store, const char *ticket, int64_t now);
+// Labels an entry with `ticket` (it joins the list), or with NULL takes its
+// ticket off, and its label if the ticket filled it. SHIFTY_CONFLICT for a
+// meeting or a ticket that can't be one.
+ShiftyResult shifty_set_entry_ticket(ShiftyStore *store, ShiftyId entry_id, const char *ticket,
+                                     int64_t now);
+// Writes focus for the week starting at local midnight `from`, for one
+// organization (NULL: all), as UTF-8 JSON: {"days": seven of {"work_secs",
+// "ticket_secs", "tickets", "switches", "detours", "meetings", "longest_secs",
+// "longest_ticket", "longest_project_id"}, "tickets": [{"number", "done_ts",
+// "days" (seven seconds), "week_secs", "total_secs", "last_ts"}]}: tickets
+// with time this week, most first, then open ones with none. Release with
+// shifty_free.
+ShiftyResult shifty_week_focus_json(ShiftyStore *store, int64_t from,
+                                    const ShiftyId *organization_id, int64_t now, char **out,
+                                    size_t *len);
 // Starts a meeting titled `title` at `in_ts`, when the call began (at or
 // before now): the running entry stops there, and a break in progress ends.
 ShiftyResult shifty_start_meeting(ShiftyStore *store, const ShiftyId *project_id,

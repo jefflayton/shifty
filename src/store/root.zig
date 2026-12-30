@@ -15,6 +15,7 @@ const Stamp = core.local.Stamp;
 pub const sqlite = @import("sqlite.zig");
 pub const report = @import("report.zig");
 pub const sheet = @import("sheet.zig");
+pub const focus = @import("focus.zig");
 pub const ffi = @import("ffi.zig");
 const Blob = sqlite.Blob;
 
@@ -940,6 +941,85 @@ pub const Store = struct {
         const t = ticketNumber(&buf, raw) orelse return error.NotFound;
         try self.db.exec("UPDATE tickets SET done_ts = NULL, updated_ts = ?2 WHERE number = ?1", .{ t, now });
         if (self.db.changes() == 0) return error.NotFound;
+    }
+
+    /// Renames ticket `old` to `new` (see `ticketNumber`), for a typo: the
+    /// work it labels reads as `new` from then on. Into a ticket you
+    /// already have, the two become one, open if either was. `NotFound` if
+    /// `old` isn't a ticket you've had; `Conflict` if `new` can't be one.
+    pub fn renameTicket(self: *Store, old: []const u8, new: []const u8, now: i64) Error!void {
+        var old_buf: [max_ticket]u8 = undefined;
+        var new_buf: [max_ticket]u8 = undefined;
+        const from = ticketNumber(&old_buf, old) orelse return error.NotFound;
+        const to = ticketNumber(&new_buf, new) orelse return error.Conflict;
+        try self.begin();
+        errdefer self.rollback();
+        const was_open = (try self.oneInt("SELECT done_ts IS NULL FROM tickets WHERE number = ?", .{from})) orelse
+            return error.NotFound;
+        if (std.mem.eql(u8, from, to)) {
+            try self.commit();
+            return;
+        }
+        // A label typed over the ticket stays as typed.
+        try self.db.exec(
+            \\UPDATE entries SET note = CASE WHEN note IS ?1 THEN ?2 ELSE note END, ticket = ?2,
+            \\                   updated_ts = ?3
+            \\WHERE ticket IS ?1
+        , .{ from, to, now });
+        if (try self.oneInt("SELECT 1 FROM tickets WHERE number = ?", .{to})) |_| {
+            try self.db.exec(
+                \\UPDATE tickets SET created_ts = min(created_ts, (SELECT created_ts FROM tickets WHERE number = ?1)),
+                \\                   done_ts = CASE WHEN ?3 THEN NULL ELSE done_ts END, updated_ts = ?4
+                \\WHERE number = ?2
+            , .{ from, to, was_open != 0, now });
+            try self.db.exec("DELETE FROM tickets WHERE number = ?", .{from});
+        } else {
+            try self.db.exec("UPDATE tickets SET number = ?2, updated_ts = ?3 WHERE number = ?1", .{ from, to, now });
+        }
+        try self.commit();
+    }
+
+    /// Takes ticket `raw` off the list, open or completed. The work it
+    /// labeled keeps the label as plain text, which no ticket replaces;
+    /// Rex brings the ticket back if you go to it again. `NotFound` if it
+    /// isn't a ticket you've had.
+    pub fn forgetTicket(self: *Store, raw: []const u8, now: i64) Error!void {
+        var buf: [max_ticket]u8 = undefined;
+        const t = ticketNumber(&buf, raw) orelse return error.NotFound;
+        try self.begin();
+        errdefer self.rollback();
+        try self.db.exec("DELETE FROM tickets WHERE number = ?", .{t});
+        if (self.db.changes() == 0) return error.NotFound;
+        try self.db.exec("UPDATE entries SET ticket = NULL, updated_ts = ? WHERE ticket IS ?", .{ now, t });
+        try self.commit();
+    }
+
+    /// Labels entry `entry_id` with ticket `raw`, or with null takes its
+    /// ticket off (and its label, if the ticket filled it), for fixing past
+    /// time on the timesheet. The ticket joins the list if it isn't there;
+    /// a completed one stays completed. `Conflict` for a meeting (tickets
+    /// label work) or a ticket that can't be one; `NotFound` for no such
+    /// entry.
+    pub fn setEntryTicket(self: *Store, entry_id: Uuid, raw: ?[]const u8, now: i64) Error!void {
+        var buf: [max_ticket]u8 = undefined;
+        const t: ?[]const u8 = if (raw) |r| ticketNumber(&buf, r) orelse return error.Conflict else null;
+        try self.begin();
+        errdefer self.rollback();
+        const is_work = (try self.oneInt(
+            \\SELECT kind = 'work' FROM entries WHERE id = ? AND deleted_ts IS NULL
+        , .{blob(&entry_id)})) orelse return error.NotFound;
+        if (is_work == 0) return error.Conflict;
+        if (t) |number| {
+            try self.db.exec("UPDATE entries SET note = ?1, ticket = ?1, updated_ts = ?2 WHERE id = ?3", .{ number, now, blob(&entry_id) });
+            try self.listTicket(number, now);
+        } else {
+            try self.db.exec(
+                \\UPDATE entries SET note = CASE WHEN note IS ticket THEN NULL ELSE note END, ticket = NULL,
+                \\                   updated_ts = ?1
+                \\WHERE id = ?2
+            , .{ now, blob(&entry_id) });
+        }
+        try self.commit();
     }
 
     fn ticketDone(self: *Store, ticket: []const u8) Error!bool {
@@ -2041,6 +2121,7 @@ test {
     _ = @import("ffi.zig");
     _ = @import("report.zig");
     _ = @import("sheet.zig");
+    _ = @import("focus.zig");
     _ = @import("tests.zig");
 }
 

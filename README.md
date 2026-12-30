@@ -252,6 +252,14 @@ Timesheet, Meetings, Breaks, or Projects in its sidebar (⌘1 to ⌘4).
     every day); every day but today starts folded, and clicking a day in the strip opens it.
   - **Meetings** show a camera beside their title, which is the row's note. Right-click a row
     and choose **Mark as Meeting** or **Not a Meeting** to change which it is.
+  - **Tickets**: right-click a row and pick a [ticket](#ticket-numbers) from **Ticket**, type
+    another, or choose **No Ticket**, to fix past time. The inspector lists the week's tickets
+    with their time (open ones with none too): right-click one to complete, reopen, rename (for a
+    typo; renaming into a ticket you have makes them one), or take it off the list (its time keeps
+    the label as plain text).
+  - **Focus**: under each day's header, a line like `2h 10m on 3 tickets · 6 switches · 2
+    detours · 1 meeting · longest 1h 20m on ABC-123` (see [Focus](#ticket-numbers)), and the
+    week's switches, detours, and longest stretch are in the inspector.
 - **Days you work**: pick them from the toolbar's calendar menu, or in Settings. Other days are
   hidden unless they have time on them.
 - **Meetings**: the week's meetings by day, with how long each day's ran, editable like the
@@ -364,6 +372,13 @@ Name a Rex session or tab for its Jira ticket, like `ABC-123`, and the ticket la
 - **Open tickets**: a ticket joins the list when it labels work, typed or from Rex, with its
   time so far. Completing one keeps Rex from bringing it back; setting it again reopens it.
   `shifty ticket start`, `shifty ticket done`, and `shifty tickets` do the same from the CLI.
+- **Focus**: the ticket you're on is what you meant to work on, so there's nothing else to set or
+  end. Under the ticket, the popover shows today so far, like `Today: 3h 10m on tickets · 6
+  switches · longest 1h 20m`, and the [timesheet](#timesheet-and-projects) shows each day's and
+  the week's. Shifty works it out from the time you track: a switch is a move from one ticket (or,
+  for work with no ticket, one project) to another; a detour is away under 15 minutes and back,
+  like a quick question on another ticket; a stretch on one thing runs on across gaps up to 5
+  minutes, but a switch or a meeting ends it.
 - Tickets count only in Rex: a browser page about a ticket isn't working on it. Shifty doesn't
   talk to Jira.
 
@@ -550,6 +565,12 @@ ticket done [<ticket>]     Complete it (default: the running
                            work's): its label ends now, and Rex
                            won't bring it back
 ticket reopen <ticket>     Open a completed ticket again
+ticket rename <ticket> <new>
+                           Fix a ticket's number; its work reads
+                           as <new>. Into a ticket you have, the
+                           two become one
+ticket forget <ticket>     Take it off the list; its work keeps
+                           the label as plain text
 ticket add <project>[/<workspace>] <prefix>
                            A Rex tab or session with a ticket
                            like ABC-123 is <project>'s, for
@@ -559,6 +580,13 @@ ticket remove <prefix> [<project>]
                            Stop matching <prefix>
 tickets [--all]            Open tickets (--all: completed too),
                            then ticket prefixes and their projects
+focus [<day>] [--last] [--org <name>]
+                           The week's focus: each day's time on
+                           tickets, switches between tickets or
+                           projects, detours (away under 15m and
+                           back), meetings that cut in, and the
+                           longest stretch; then the week's
+                           tickets
 hook <fish|zsh|bash|nvim>  Print a prompt hook that tells the menu
                            bar which folder your terminal is in
 hook rex                   Print a Lua script for `rex do` that
@@ -612,6 +640,11 @@ and `sheet` lists the goal with the week's totals.
 projects` shows each project's ticket prefix. `shifty ticket start RD-12` labels your work RD-12
 (on docs, from its prefix) until `shifty ticket done`. `shifty link docs ~/code/api-*` links every
 repo the glob matches.
+
+`shifty focus` shows the week's [focus](#ticket-numbers) by day, like `2h 10m on 3 tickets of 5h
+00m · 6 switches · 2 detours · 1 meeting · longest 1h 20m on RD-12`, then each ticket's time this
+week. `shifty ticket rename RD-21 RD-12` fixes a typo, and `shifty ticket forget RD-12` takes a
+ticket off the list.
 
 Weeks start on Sunday unless the `week_start` setting is an ISO weekday (`1` for Monday). Days you
 don't work (the `work_days` setting) are hidden unless they have time on them.

@@ -18,6 +18,8 @@ import Observation
   private(set) var doneTickets: [ShiftStore.Ticket] = []
   /// Why the last ticket you set or completed didn't take, for the menu.
   private(set) var ticketError: String?
+  /// Today's focus so far: time on tickets, switches, the longest stretch.
+  private(set) var today = ShiftStore.FocusDay()
 
   @ObservationIgnored let store: ShiftStore
   /// Whether work picked now goes over the running meeting as a layer: a
@@ -50,9 +52,19 @@ import Observation
       if open != tickets { tickets = open }
       let done = all.filter(\.isDone)
       if done != doneTickets { doneTickets = done }
+      refreshToday(now: now)
     } catch {
       log("tracking reload:", error)
     }
+  }
+
+  /// Works out today's focus again, as the running work adds to it.
+  func refreshToday(now: Date = Date()) {
+    let midnight = Calendar.current.startOfDay(for: now)
+    guard let week = try? store.weekFocus(from: midnight, organization: nil, now: now),
+      let fresh = week.days.first
+    else { return }
+    if fresh != today { today = fresh }
   }
 
   /// The first entry of the meeting `entry` is part of: in `sheet` when

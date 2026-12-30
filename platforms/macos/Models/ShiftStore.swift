@@ -585,6 +585,75 @@ final class ShiftStore {
     try check(shifty_reopen_ticket(handle, ticket, ts(now)))
   }
 
+  /// Renames a ticket, for a typo: its work reads as `new` from then on.
+  /// Into a ticket you have, the two become one. Throws `SHIFTY_CONFLICT`
+  /// if `new` can't be a ticket.
+  func renameTicket(_ ticket: String, to new: String, now: Date = Date()) throws {
+    try check(shifty_rename_ticket(handle, ticket, new, ts(now)))
+  }
+
+  /// Takes a ticket off the list; its work keeps the label as plain text.
+  func forgetTicket(_ ticket: String, now: Date = Date()) throws {
+    try check(shifty_forget_ticket(handle, ticket, ts(now)))
+  }
+
+  /// Labels an entry with `ticket`, or with nil takes its ticket (and the
+  /// label it filled) off. Throws `SHIFTY_CONFLICT` for a meeting.
+  func setEntryTicket(_ entry: UUID, _ ticket: String?, now: Date = Date()) throws {
+    try withOptionalCString(ticket) { t in
+      try check(shifty_set_entry_ticket(handle, ShiftyId(entry), t, ts(now)))
+    }
+  }
+
+  /// A day's focus, worked out from the time tracked: how much went to
+  /// tickets, how often you switched between tickets or projects, short
+  /// detours away and back, meetings that cut in, and the longest stretch.
+  struct FocusDay: Decodable, Equatable {
+    var workSecs: Int64 = 0
+    var ticketSecs: Int64 = 0
+    /// Different tickets worked on.
+    var tickets: Int = 0
+    var switches: Int = 0
+    var detours: Int = 0
+    var meetings: Int = 0
+    var longestSecs: Int64 = 0
+    /// What the longest stretch was on: a ticket, else a project.
+    var longestTicket: String? = nil
+    var longestProjectId: UUID? = nil
+  }
+
+  /// A ticket's time over a week.
+  struct WeekTicket: Decodable, Equatable, Identifiable {
+    var number: String
+    /// When it was completed; nil while open.
+    var doneTs: Int64?
+    /// Seconds each day of the week.
+    var days: [Int64]
+    var weekSecs: Int64
+    /// All its time, any week.
+    var totalSecs: Int64
+    var lastTs: Int64?
+
+    var id: String { number }
+    var isDone: Bool { doneTs != nil }
+  }
+
+  struct WeekFocus: Decodable, Equatable {
+    var days: [FocusDay] = []
+    /// Tickets with time this week, most first, then open ones with none.
+    var tickets: [WeekTicket] = []
+  }
+
+  /// Focus for the week starting at midnight `start`, for one organization
+  /// (nil: all).
+  func weekFocus(from start: Date, organization: UUID?, now: Date = Date()) throws -> WeekFocus {
+    var focus = WeekFocus()
+    try withIds(organization, nil) { o, _ in
+      focus = try json(WeekFocus()) { shifty_week_focus_json(handle, ts(start), o, ts(now), $0, $1) }
+    }
+    return focus
+  }
+
   /// Starts a meeting titled `title` at `start`, when the call began,
   /// stopping the running entry there. A workspace implies its project.
   @discardableResult
